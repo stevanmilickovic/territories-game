@@ -1,5 +1,6 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { flagSize, type FactionFlag } from "../../shared/src/factions";
+import { ColorPicker } from "./ColorPicker";
 
 export function FlagEditor({ flag, onPaint }: { flag: FactionFlag; onPaint: (index: number, color: string) => void }) {
   const [brush, setBrush] = useState("#ffffff");
@@ -56,10 +57,7 @@ export function FlagEditor({ flag, onPaint }: { flag: FactionFlag; onPaint: (ind
 
   return (
     <div className="flag-editor">
-      <label>
-        Flag paint color
-        <input type="color" value={brush} onChange={event => setBrush(event.target.value)} />
-      </label>
+      <ColorPicker label="Flag paint color" color={brush} onChange={setBrush} />
       <div className="flag-editor-grid" role="group" aria-label="Six by six flag pixels"
         onPointerDown={startStroke} onPointerMove={paintStroke}
         onPointerUp={event => { paintStroke(event); stopStroke(event); }}

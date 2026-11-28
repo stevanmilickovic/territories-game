@@ -1,5 +1,5 @@
 import { Client, ErrorCode, type Room, type SeatReservation } from "@colyseus/sdk";
-import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { ArenaState } from "../../shared/src/arena-schema";
 import { canAttackTerritory } from "../../shared/src/attack-eligibility";
@@ -7,6 +7,8 @@ import type { ArenaEntryResult, TerritoryActivity } from "../../shared/src/chall
 import { factionFlag, type FactionFlag as FlagColors, type FactionResult, type Faction } from "../../shared/src/factions";
 import { worldMap } from "../../shared/src/world-map";
 import { MapLabels } from "./MapLabels";
+import { factionMapLabels } from "./faction-map-labels";
+import { ColorPicker } from "./ColorPicker";
 import { FactionFlag } from "./FactionFlag";
 import { FlagEditor } from "./FlagEditor";
 import { ArenaMinimap } from "./ArenaMinimap";
@@ -15,10 +17,7 @@ import "./world.css";
 const client = new Client(import.meta.env.VITE_GAME_SERVER_URL ?? "http://127.0.0.1:2567");
 const ArenaView = lazy(() => import("./ArenaView"));
 const defaultFactionColor = "#369b72";
-const visibleBorders = worldMap.borderPaths
-  .filter(({ kind }) => kind !== "map-edge")
-  .map(({ path }) => path)
-  .join("");
+const visibleBorders = worldMap.borderPaths.filter(({ kind }) => kind !== "map-edge");
 const provinceLabels = worldMap.territories.map(({ id, name, labelAnchor, labelFontSize }) => ({
   id, name, anchor: [labelAnchor[0], labelAnchor[1]] as const, fontSize: labelFontSize, outlineIds: [id],
 }));
@@ -31,6 +30,7 @@ function App() {
   const [room, setRoom] = useState<Room | null>(null);
   const [factions, setFactions] = useState<Faction[]>([]);
   const [founded, setFounded] = useState<Faction | null>(null);
+  const [factionColor, setFactionColor] = useState(defaultFactionColor);
   const [paintedCells, setPaintedCells] = useState<Partial<Record<number, string>>>({});
   const [editedFlag, setEditedFlag] = useState<FlagColors | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -40,6 +40,8 @@ function App() {
   const [territoryId, setTerritoryId] = useState("");
   const [provinceError, setProvinceError] = useState("");
   const pendingEntry = useRef<symbol | null>(null);
+  const owners = activity?.owners;
+  const factionLabels = useMemo(() => factionMapLabels(owners ?? {}, factions), [owners, factions]);
 
   useEffect(() => {
     if (!joinRequest) return;
@@ -67,6 +69,7 @@ function App() {
           setArena(null);
           setFactions([]);
           setFounded(null);
+          setFactionColor(defaultFactionColor);
           setPaintedCells({});
           setEditedFlag(null);
           setActivity(null);
@@ -268,6 +271,13 @@ function App() {
     challenges: activity?.challenges.filter(({ territoryId }) => territoryId === territory.id) ?? [],
   }));
   const selectedProvince = territories.find(({ id }) => id === territoryId);
+  const selectedOwner = owners?.[territoryId];
+  const solidBorders: string[] = [];
+  const dottedBorders: string[] = [];
+  for (const { kind, territoryIds: [first, second], path } of visibleBorders) {
+    const owner = owners?.[first];
+    (kind === "shared" && owner && owner === owners?.[second] ? dottedBorders : solidBorders).push(path);
+  }
 
   const attackers = (selectedProvince?.challenges ?? []).flatMap(({ challengerFactionId }) => {
     const faction = factionsById.get(challengerFactionId);
@@ -295,6 +305,7 @@ function App() {
             viewBox={`0 0 ${worldMap.width} ${worldMap.height}`}
             role="group"
             aria-label="Select a province"
+            onClick={event => { if (event.target === event.currentTarget) selectProvince(""); }}
           >
             {territories.map(({ owner, challenges, ...province }) => (
               <path
@@ -328,7 +339,7 @@ function App() {
             </defs>
             <g className="map-relief" clipPath="url(#province-land-clip)" aria-hidden="true">
               {worldMap.reliefPaths.map((path, index) => (
-                <path key={index} d={path} fillRule="evenodd" opacity={index * 0.095} />
+                <path key={index} d={path} fillRule="evenodd" opacity={0.12} />
               ))}
             </g>
             <g className="contested-glow" aria-hidden="true">
@@ -337,10 +348,16 @@ function App() {
               ))}
             </g>
             <g className="map-borders" aria-hidden="true">
-              <path className="map-border-halo" d={visibleBorders} />
-              <path d={visibleBorders} />
+              <path className="map-border-halo" d={solidBorders.join("")} />
+              <path d={solidBorders.join("")} />
+              <path className="map-border-halo map-border-dotted-halo" d={dottedBorders.join("")} />
+              <path className="map-border-dotted" d={dottedBorders.join("")} />
             </g>
-            <MapLabels labels={provinceLabels} />
+            <MapLabels labels={factionLabels} opacity={({ factionId }) => factionId === selectedOwner ? 0 : 1} />
+            <MapLabels labels={provinceLabels} opacity={({ id }) => {
+              const owner = owners?.[id];
+              return !owner || owner === selectedOwner ? 1 : 0;
+            }} />
           </svg>
         </div>
         <div className="world-side world-side-left">
@@ -413,10 +430,7 @@ function App() {
                       Faction name
                       <input name="name" required maxLength={40} />
                     </label>
-                    <label>
-                      Faction color
-                      <input name="color" type="color" defaultValue={defaultFactionColor} />
-                    </label>
+                    <ColorPicker label="Faction color" name="color" color={factionColor} onChange={setFactionColor} />
                     <FlagEditor flag={creationFlag} onPaint={(index, color) =>
                       setPaintedCells(cells => ({ ...cells, [index]: color }))} />
                     <button type="submit">{isSubmitting ? "Creating…" : "Create faction"}</button>
