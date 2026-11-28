@@ -39,6 +39,9 @@ export default function ArenaView({ room, factions, provinceId }: {
     const { width, height, capturePoint } = layout;
     const predict = Predict.get(room, { mode: "lerp", delay: 100 });
     const input = room.input({ type: ArenaInput });
+    const backingSize = () => Math.max(1, Math.round(parent.getBoundingClientRect().width * window.devicePixelRatio));
+    let renderPixels = backingSize();
+    let renderScale = renderPixels / viewportSize;
     let audio: AudioContext | undefined;
 
     class ArenaScene extends Phaser.Scene {
@@ -68,36 +71,39 @@ export default function ArenaView({ room, factions, provinceId }: {
       }>();
 
       create() {
-        this.cameras.main.setBounds(0, 0, width, height);
-        const terrain = this.textures.createCanvas("province-terrain", width, height);
-        if (!terrain) throw new Error("Could not create the province terrain texture.");
-        const context = terrain.getContext();
+        const camera = this.cameras.main.setOrigin(0, 0).setZoom(renderScale);
+        const context = this.game.canvas.getContext("2d");
+        if (!context) throw new Error("Could not access the arena canvas.");
         const boundary = new Path2D();
         for (const ring of layout.rings) {
           boundary.moveTo(ring[0].x, ring[0].y);
           for (const point of ring.slice(1)) boundary.lineTo(point.x, point.y);
           boundary.closePath();
         }
-        context.fillStyle = "#263c34";
-        context.fill(boundary, "evenodd");
-        context.save();
-        context.clip(boundary, "evenodd");
-        context.beginPath();
-        for (let x = 32; x < width; x += 32) { context.moveTo(x, 0); context.lineTo(x, height); }
-        for (let y = 32; y < height; y += 32) { context.moveTo(0, y); context.lineTo(width, y); }
-        context.strokeStyle = "#41584d";
-        context.stroke();
-        context.restore();
-        context.strokeStyle = "#77988b";
-        context.lineWidth = 2;
-        context.stroke(boundary);
-        terrain.refresh();
-        this.add.image(0, 0, terrain).setOrigin(0);
+        const grid = new Path2D();
+        for (let x = 32; x < width; x += 32) { grid.moveTo(x, 0); grid.lineTo(x, height); }
+        for (let y = 32; y < height; y += 32) { grid.moveTo(0, y); grid.lineTo(width, y); }
+        camera.on(Phaser.Cameras.Scene2D.Events.PRE_RENDER, () => {
+          context.save();
+          context.setTransform(renderScale, 0, 0, renderScale, -camera.scrollX * renderScale, -camera.scrollY * renderScale);
+          context.fillStyle = "#263c34";
+          context.fill(boundary, "evenodd");
+          context.save();
+          context.clip(boundary, "evenodd");
+          context.strokeStyle = "#41584d";
+          context.lineWidth = 1;
+          context.stroke(grid);
+          context.restore();
+          context.strokeStyle = "#77988b";
+          context.lineWidth = 2;
+          context.stroke(boundary);
+          context.restore();
+        });
 
         const floor = this.add.graphics();
         floor.lineStyle(2, 0xaabc95).strokeCircle(capturePoint.x, capturePoint.y, arenaCaptureRadius);
         this.markers = this.add.graphics();
-        const hudStyle = { fontFamily: "sans-serif", fontSize: "15px", color: "#e8eddf" };
+        const hudStyle = { fontFamily: "sans-serif", fontSize: "15px", color: "#e8eddf", resolution: renderScale };
         this.hud = this.add.text(12, 12, "", hudStyle).setScrollFactor(0).setDepth(2);
         this.ownerLabel = this.add.text(viewportSize - 12, 12, "", hudStyle).setOrigin(1, 0).setScrollFactor(0).setDepth(2);
         this.captureLabel = this.add.text(viewportSize - 12, 32, "", hudStyle).setOrigin(1, 0).setScrollFactor(0).setDepth(2);
@@ -108,12 +114,21 @@ export default function ArenaView({ room, factions, provinceId }: {
         this.slotLabel = this.add.text(weaponSlot.centerX, weaponSlot.centerY, "Empty", hudStyle)
           .setOrigin(0.5).setScrollFactor(0).setDepth(4);
 
+        const resizeScene = () => {
+          camera.setZoom(renderScale);
+          for (const text of [this.hud, this.ownerLabel, this.captureLabel, this.slotLabel, ...this.nameLabels.values()]) {
+            text.setResolution(renderScale);
+          }
+        };
+        this.scale.on(Phaser.Scale.Events.RESIZE, resizeScene);
+        this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.scale.off(Phaser.Scale.Events.RESIZE, resizeScene));
+
         const releaseItem = (pointer: Phaser.Input.Pointer) => {
           if (pointer.button !== 0) return;
           const life = this.draggingWeaponLife;
           this.draggingWeaponLife = undefined;
           this.itemPress = false;
-          if (life !== undefined && !weaponSlot.contains(pointer.x, pointer.y)) {
+          if (life !== undefined && !weaponSlot.contains(pointer.x / renderScale, pointer.y / renderScale)) {
             room.send("dropWeapon", life);
           }
         };
@@ -125,7 +140,7 @@ export default function ArenaView({ room, factions, provinceId }: {
         this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
           if (!pointer.leftButtonDown()) return;
           const player = room.state?.players.get(room.sessionId);
-          if (weaponSlot.contains(pointer.x, pointer.y)) {
+          if (weaponSlot.contains(pointer.x / renderScale, pointer.y / renderScale)) {
             this.itemPress = true;
             if (player?.health && player.equippedWeaponId === arenaWeapon.id) {
               this.draggingWeaponLife = player.life;
@@ -163,7 +178,8 @@ export default function ArenaView({ room, factions, provinceId }: {
 
       private hoveredItem(pointer: Phaser.Input.Pointer) {
         const player = room.state?.players.get(room.sessionId);
-        if (!player?.health || weaponSlot.contains(pointer.x, pointer.y)) return;
+        const pointerX = pointer.x / renderScale, pointerY = pointer.y / renderScale;
+        if (!player?.health || weaponSlot.contains(pointerX, pointerY)) return;
         const { scrollX, scrollY } = this.cameras.main;
         const playerX = predict.value(player, "x");
         const playerY = predict.value(player, "y");
@@ -171,7 +187,7 @@ export default function ArenaView({ room, factions, provinceId }: {
         let hoveredId: string | undefined;
         for (const [id, item] of room.state.groundItems) {
           if (Math.hypot(item.x - playerX, item.y - playerY) > arenaPickupRadius) continue;
-          const distance = Math.hypot(item.x - pointer.x - scrollX, item.y - pointer.y - scrollY);
+          const distance = Math.hypot(item.x - pointerX - scrollX, item.y - pointerY - scrollY);
           if (distance > closest) continue;
           closest = distance;
           hoveredId = id;
@@ -188,6 +204,7 @@ export default function ArenaView({ room, factions, provinceId }: {
             color: "#e8eddf",
             stroke: "#172627",
             strokeThickness: 3,
+            resolution: renderScale,
           }).setOrigin(0.5, 1).setDepth(1);
           this.nameLabels.set(sessionId, label);
         }
@@ -271,9 +288,10 @@ export default function ArenaView({ room, factions, provinceId }: {
         );
 
         const pointer = this.input.activePointer;
-        // The camera uses unit zoom and no rotation. Its render matrix still has the previous frame's scroll.
-        const aimX = Phaser.Math.Clamp(pointer.x + camera.scrollX, 0, width);
-        const aimY = Phaser.Math.Clamp(pointer.y + camera.scrollY, 0, height);
+        // Convert backing pixels to the fixed logical viewport before adding current camera scroll.
+        const pointerX = pointer.x / renderScale, pointerY = pointer.y / renderScale;
+        const aimX = Phaser.Math.Clamp(pointerX + camera.scrollX, 0, width);
+        const aimY = Phaser.Math.Clamp(pointerY + camera.scrollY, 0, height);
         const hasWeapon = localPlayer.equippedWeaponId === arenaWeapon.id;
         let predictedShot = false;
         for (let step = 0; step < steps; step++) {
@@ -353,11 +371,11 @@ export default function ArenaView({ room, factions, provinceId }: {
         const hoveredItemId = this.hoveredItem(pointer);
         const dragging = hasWeapon && this.draggingWeaponLife !== undefined;
         this.slotLabel.setText(hasWeapon ? arenaWeapon.name : "Empty").setPosition(
-          dragging ? pointer.x : weaponSlot.centerX,
-          dragging ? pointer.y : weaponSlot.centerY,
+          dragging ? pointerX : weaponSlot.centerX,
+          dragging ? pointerY : weaponSlot.centerY,
         );
         this.game.canvas.style.cursor = dragging ? "grabbing"
-          : hasWeapon && weaponSlot.contains(pointer.x, pointer.y) ? "grab"
+          : hasWeapon && weaponSlot.contains(pointerX, pointerY) ? "grab"
             : !hasWeapon && hoveredItemId !== undefined ? "pointer" : "";
         for (const [id, { x, y }] of room.state.groundItems) {
           this.markers.fillStyle(0x172627).fillRect(x - 9, y - 4, 18, 8);
@@ -368,8 +386,8 @@ export default function ArenaView({ room, factions, provinceId }: {
         }
 
         const hoveringPlayer = this.input.manager.isOver && !pointer.wasTouch && !dragging
-          && !weaponSlot.contains(pointer.x, pointer.y)
-          && Math.hypot(pointer.x + camera.scrollX - localX, pointer.y + camera.scrollY - localY) <= arenaPlayerRadius;
+          && !weaponSlot.contains(pointerX, pointerY)
+          && Math.hypot(pointerX + camera.scrollX - localX, pointerY + camera.scrollY - localY) <= arenaPlayerRadius;
         if (localPlayer.health > 0 && (hoveringPlayer || now < this.damageHealthBarUntil)) {
           const barWidth = 28;
           const x = localX - barWidth / 2;
@@ -399,14 +417,27 @@ export default function ArenaView({ room, factions, provinceId }: {
     const game = new Phaser.Game({
       type: Phaser.CANVAS,
       parent,
-      width: viewportSize,
-      height: viewportSize,
+      width: renderPixels,
+      height: renderPixels,
       backgroundColor: "#163f49",
-      scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH },
+      scale: { mode: Phaser.Scale.NONE },
       audio: { noAudio: true },
       scene: ArenaScene,
     });
+    const resize = () => {
+      if (!game.isBooted) return;
+      const next = backingSize();
+      if (next === renderPixels) return;
+      renderPixels = next;
+      renderScale = next / viewportSize;
+      game.scale.resize(next, next);
+    };
+    const observer = new ResizeObserver(resize);
+    observer.observe(parent);
+    window.addEventListener("resize", resize);
     return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", resize);
       predict.dispose();
       game.destroy(true);
       void audio?.close().catch(() => {});
