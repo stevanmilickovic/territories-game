@@ -7,7 +7,7 @@ import {
   arenaWeapon, stepArenaMovement,
   type ArenaPoint, type ArenaShot,
 } from "../../shared/src/arena";
-import type { Faction } from "../../shared/src/factions.ts";
+import { factionFlag, flagSize, type Faction } from "../../shared/src/factions.ts";
 import { arenaShotDistance, getProvinceArena } from "../../shared/src/province-arena";
 import grassUrl from "./assets/battle/grass.png";
 import treeUrl from "./assets/battle/tree.png";
@@ -60,6 +60,8 @@ export default function ArenaView({ room, factions, provinceId }: {
       private ownerLabel!: Phaser.GameObjects.Text;
       private captureLabel!: Phaser.GameObjects.Text;
       private captureBar!: Phaser.GameObjects.Rectangle;
+      private captureBanner!: Phaser.GameObjects.Graphics;
+      private bannerOwner: Faction | undefined | null = null;
       private keys?: Record<"up" | "down" | "left" | "right", Phaser.Input.Keyboard.Key>;
       private trackingPlayers = false;
       private resetLocalPrediction?: () => void;
@@ -110,8 +112,10 @@ export default function ArenaView({ room, factions, provinceId }: {
         });
 
         const floor = this.add.graphics();
+        floor.lineStyle(4, 0x172627).strokeCircle(capturePoint.x, capturePoint.y, arenaCaptureRadius);
         floor.lineStyle(2, 0xaabc95).strokeCircle(capturePoint.x, capturePoint.y, arenaCaptureRadius);
         this.markers = this.add.graphics();
+        this.captureBanner = this.add.graphics().setDepth(0.3);
         this.sprites = new ArenaSprites(this);
         this.slotWeapon = this.sprites.createSlotWeapon();
         this.textures.get("battle-tree").setFilter(Phaser.Textures.FilterMode.NEAREST);
@@ -256,6 +260,24 @@ export default function ArenaView({ room, factions, provinceId }: {
           : captureFactionId ? `${faction?.name ?? "A faction"} is capturing` : "Capture point");
         this.captureBar.setScale(captureTicks / arenaCaptureTicks, 1);
         this.captureBar.setFillStyle(faction ? Phaser.Display.Color.HexStringToColor(faction.color).color : 0xaabc95);
+        if (this.bannerOwner !== owner) {
+          this.bannerOwner = owner;
+          const { x, y } = capturePoint;
+          const poleHeight = 52;
+          const top = y - poleHeight;
+          const pixel = 3;
+          const size = flagSize * pixel;
+          const banner = this.captureBanner;
+          banner.clear();
+          banner.fillStyle(0x172627, 0.65).fillEllipse(x, y, 14, 6);
+          banner.fillStyle(0x172627).fillRect(x - 2, top - 4, 4, poleHeight + 4);
+          banner.fillStyle(0xd7c4a0).fillRect(x - 1, top - 3, 2, poleHeight + 3);
+          banner.fillStyle(0x172627).fillRect(x + 1, top - 1, size + 2, size + 2);
+          factionFlag(owner).forEach((color, index) => {
+            banner.fillStyle(Phaser.Display.Color.HexStringToColor(color).color)
+              .fillRect(x + 2 + index % flagSize * pixel, top + Math.floor(index / flagSize) * pixel, pixel, pixel);
+          });
+        }
       }
 
       update(_time: number, delta: number) {
