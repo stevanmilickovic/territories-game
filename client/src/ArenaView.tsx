@@ -3,7 +3,7 @@ import Phaser from "phaser";
 import { useEffect, useRef } from "react";
 import { ArenaInput, type ArenaState } from "../../shared/src/arena-schema";
 import {
-  arenaCaptureRadius, arenaCaptureTicks, arenaMaxHealth, arenaPickupRadius, arenaPlayerRadius,
+  arenaCaptureRadius, arenaCaptureTicks, arenaMaxHealth, arenaPickupRadius,
   arenaWeapon, stepArenaMovement,
   type ArenaPoint, type ArenaShot,
 } from "../../shared/src/arena";
@@ -11,6 +11,7 @@ import type { Faction } from "../../shared/src/factions.ts";
 import { arenaShotDistance, getProvinceArena } from "../../shared/src/province-arena";
 import grassUrl from "./assets/battle/grass.png";
 import treeUrl from "./assets/battle/tree.png";
+import { ArenaSprites } from "./ArenaSprites";
 
 const viewportSize = 480;
 const weaponSlot = new Phaser.Geom.Rectangle(viewportSize / 2 - 36, viewportSize - 52, 72, 40);
@@ -48,7 +49,9 @@ export default function ArenaView({ room, factions, provinceId }: {
 
     class ArenaScene extends Phaser.Scene {
       private markers!: Phaser.GameObjects.Graphics;
+      private sprites!: ArenaSprites;
       private slotLabel!: Phaser.GameObjects.Text;
+      private slotWeapon!: Phaser.GameObjects.Image;
       private itemPress = false;
       private draggingWeaponLife?: number;
       private hud!: Phaser.GameObjects.Text;
@@ -65,6 +68,8 @@ export default function ArenaView({ room, factions, provinceId }: {
       private firePressed = false;
       private shotCooldown = 0;
       private hitUntil = 0;
+      private lastLocalFire = -Infinity;
+      private impacts: { point: ArenaPoint; at: number; hit: boolean }[] = [];
       private readonly predictedProjectiles = new Map<number, {
         origin: ArenaPoint;
         aim: number;
@@ -75,6 +80,7 @@ export default function ArenaView({ room, factions, provinceId }: {
       preload() {
         this.load.image("battle-grass", grassUrl);
         this.load.image("battle-tree", treeUrl);
+        ArenaSprites.preload(this);
       }
 
       create() {
@@ -106,6 +112,8 @@ export default function ArenaView({ room, factions, provinceId }: {
         const floor = this.add.graphics();
         floor.lineStyle(2, 0xaabc95).strokeCircle(capturePoint.x, capturePoint.y, arenaCaptureRadius);
         this.markers = this.add.graphics();
+        this.sprites = new ArenaSprites(this);
+        this.slotWeapon = this.sprites.createSlotWeapon();
         this.textures.get("battle-tree").setFilter(Phaser.Textures.FilterMode.NEAREST);
         for (const tree of layout.trees) {
           this.add.image(tree.x, tree.y, "battle-tree").setOrigin(14 / 32, 27 / 32).setScale(2).setDepth(1.5);
@@ -173,6 +181,7 @@ export default function ArenaView({ room, factions, provinceId }: {
           }
         });
         const stopShots = room.onMessage<ArenaShot>("arenaShot", (shot) => {
+          this.impacts.push({ point: shot.to, at: performance.now(), hit: shot.hit });
           if (shot.shooterId === room.sessionId && shot.hit) {
             this.hitUntil = performance.now() + 180;
           }
@@ -191,7 +200,7 @@ export default function ArenaView({ room, factions, provinceId }: {
             event.preventDefault();
             if (event.repeat) return;
             const player = room.state?.players.get(room.sessionId);
-            if (player?.health && !player.equippedWeaponId) room.send("pickUpNearestWeapon", player.life);
+            if (player?.health) room.send("pickUpNearestWeapon", player.life);
           };
           keyboard.on("keydown-SPACE", pickUpNearest);
           this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => keyboard.off("keydown-SPACE", pickUpNearest));
@@ -233,7 +242,7 @@ export default function ArenaView({ room, factions, provinceId }: {
         const halfWidth = label.width / 2;
         label.setPosition(
           Phaser.Math.Clamp(x, halfWidth, width - halfWidth),
-          Math.max(label.height, y - arenaPlayerRadius - 3),
+          Math.max(label.height, y - 27),
         ).setVisible(true);
       }
 
@@ -256,9 +265,11 @@ export default function ArenaView({ room, factions, provinceId }: {
         this.renderCapture();
         if (!this.trackingPlayers) {
           predict.attachAll("players", playerInterpolation);
+          predict.attachAll("projectiles", { x: "lerp", y: "lerp" });
           const stopRemovingNames = Callbacks.get(room).onRemove("players", (_player, sessionId) => {
             this.nameLabels.get(sessionId)?.destroy();
             this.nameLabels.delete(sessionId);
+            this.sprites.removeSoldier(sessionId);
           });
           this.events.once(Phaser.Scenes.Events.SHUTDOWN, stopRemovingNames);
           const reconciler = predict.reconciler(localPlayer, {
@@ -289,6 +300,7 @@ export default function ArenaView({ room, factions, provinceId }: {
             this.shotCooldown = 0;
             this.predictedProjectiles.clear();
             this.hitUntil = 0;
+            this.lastLocalFire = -Infinity;
           } else {
             predict.detach(player);
             predict.attach(player, playerInterpolation);
@@ -327,8 +339,9 @@ export default function ArenaView({ room, factions, provinceId }: {
           if (input.data.fire && this.shotCooldown === 0) {
             this.shotCooldown = arenaWeapon.shotIntervalTicks;
             predictedShot = true;
+            this.lastLocalFire = now;
             const origin = { x: predict.value(localPlayer, "x"), y: predict.value(localPlayer, "y") };
-            const aim = predict.value(localPlayer, "aim");
+            const aim = Math.atan2(aimY - origin.y, aimX - origin.x);
             this.predictedProjectiles.set(input.sentCount, {
               origin,
               aim,
@@ -348,14 +361,14 @@ export default function ArenaView({ room, factions, provinceId }: {
           if (audio?.state === "running") {
             const pulse = audio.createOscillator();
             const volume = audio.createGain();
-            pulse.type = "triangle";
-            pulse.frequency.setValueAtTime(145, audio.currentTime);
-            pulse.frequency.exponentialRampToValueAtTime(48, audio.currentTime + 0.05);
-            volume.gain.setValueAtTime(0.07, audio.currentTime);
-            volume.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.05);
+            pulse.type = "square";
+            pulse.frequency.setValueAtTime(215, audio.currentTime);
+            pulse.frequency.exponentialRampToValueAtTime(55, audio.currentTime + 0.055);
+            volume.gain.setValueAtTime(0.045, audio.currentTime);
+            volume.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.055);
             pulse.connect(volume).connect(audio.destination);
             pulse.start();
-            pulse.stop(audio.currentTime + 0.05);
+            pulse.stop(audio.currentTime + 0.055);
           }
         }
 
@@ -370,39 +383,46 @@ export default function ArenaView({ room, factions, provinceId }: {
         for (const [sessionId, player] of players) {
           if (player.health === 0) {
             this.nameLabels.get(sessionId)?.setVisible(false);
+            this.sprites.hideSoldier(sessionId);
             continue;
           }
           const x = predict.value(player, "x");
           const y = predict.value(player, "y");
           const aim = sessionId === room.sessionId ? localAim : predict.value(player, "aim");
           const color = Phaser.Display.Color.HexStringToColor(player.color).color;
-          const outline = sessionId === room.sessionId ? 0xffffff : 0x131e1b;
-          this.markers.lineStyle(2, color).lineBetween(
-            x, y, x + Math.cos(aim) * 22, y + Math.sin(aim) * 22,
-          );
-          this.markers.fillStyle(color).fillCircle(x, y, arenaPlayerRadius);
-          this.markers.lineStyle(2, outline).strokeCircle(x, y, arenaPlayerRadius);
+          this.markers.fillStyle(0x172627, 0.48).fillEllipse(x, y + 6, 23, 10);
+          this.markers.lineStyle(2, color).strokeEllipse(x, y + 6, 23, 10);
+          this.sprites.renderSoldier(sessionId, { x, y }, aim, player.equippedWeaponId === arenaWeapon.id,
+            player.life, player.shotsFired, now, sessionId === room.sessionId ? this.lastLocalFire : undefined);
           this.renderName(sessionId, player.displayName, x, y);
         }
 
         const hoveredItemId = this.hoveredItem(pointer);
         const dragging = hasWeapon && this.draggingWeaponLife !== undefined;
-        this.slotLabel.setText(hasWeapon ? arenaWeapon.name : "Empty").setPosition(
+        this.slotLabel.setVisible(!hasWeapon);
+        this.slotWeapon.setVisible(hasWeapon).setPosition(
           dragging ? pointerX : weaponSlot.centerX,
           dragging ? pointerY : weaponSlot.centerY,
         );
         this.game.canvas.style.cursor = dragging ? "grabbing"
           : hasWeapon && weaponSlot.contains(pointerX, pointerY) ? "grab"
             : !hasWeapon && hoveredItemId !== undefined ? "pointer" : "";
-        for (const [id, { x, y }] of room.state.groundItems) {
-          this.markers.fillStyle(0x172627).fillRect(x - 9, y - 4, 18, 8);
-          this.markers.fillStyle(0xb8cd9d).fillRect(x - 7, y - 2, 14, 4);
+        const items = new Set<string>();
+        for (const [id, item] of room.state.groundItems) {
+          const { x, y } = item;
+          items.add(id);
+          this.sprites.renderItem(id, item);
           if (localPlayer.health > 0 && Math.hypot(x - localX, y - localY) <= arenaPickupRadius) {
             this.markers.lineStyle(1, 0xe8eddf, id === hoveredItemId ? 1 : 0.35).strokeRect(x - 10, y - 5, 20, 10);
           }
         }
 
-        this.markers.fillStyle(0xffefae);
+        const bullets = new Set<string>();
+        const renderBullet = (id: string, x: number, y: number, aim: number) => {
+          bullets.add(id);
+          this.markers.lineStyle(2, 0xff9a38, 0.75).lineBetween(x, y, x - Math.cos(aim) * 12, y - Math.sin(aim) * 12);
+          this.sprites.renderBullet(id, x, y, aim);
+        };
         for (const [sequence, { origin, aim, startedAt, range }] of this.predictedProjectiles) {
           const distance = (now - startedAt) * arenaWeapon.projectileSpeed / 1000;
           const x = origin.x + Math.cos(aim) * distance;
@@ -412,10 +432,21 @@ export default function ArenaView({ room, factions, provinceId }: {
             this.predictedProjectiles.delete(sequence);
             continue;
           }
-          this.markers.fillRect(x - 2, y - 2, 4, 4);
+          renderBullet(`${room.sessionId}:${sequence}`, x, y, aim);
         }
-        for (const { x, y } of room.state.projectiles.values()) {
-          this.markers.fillRect(x - 2, y - 2, 4, 4);
+        for (const [id, projectile] of room.state.projectiles) {
+          renderBullet(id, predict.value(projectile, "x"), predict.value(projectile, "y"), projectile.aim);
+        }
+        this.sprites.cleanUp(items, bullets);
+
+        this.impacts = this.impacts.filter(({ at }) => now - at < 115);
+        for (const { point, at, hit } of this.impacts) {
+          const progress = (now - at) / 115;
+          this.markers.lineStyle(2, hit ? 0xffb18a : 0xffdd87, 1 - progress);
+          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            this.markers.lineBetween(point.x + dx * progress * 7, point.y + dy * progress * 7,
+              point.x + dx * (4 + progress * 11), point.y + dy * (4 + progress * 11));
+          }
         }
       }
     }

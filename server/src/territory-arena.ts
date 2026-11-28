@@ -182,7 +182,8 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
     const directionX = Math.cos(aim);
     const directionY = Math.sin(aim);
     const id = `${shooterId}:${inputSequence}`;
-    const position = new ArenaProjectile({ x, y });
+    const position = new ArenaProjectile({ x, y, aim });
+    shooter.shotsFired = (shooter.shotsFired + 1) & 0xffff;
     this.state.projectiles.set(id, position);
     this.projectiles.push({
       id,

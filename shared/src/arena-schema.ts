@@ -11,11 +11,13 @@ export const ArenaPlayer = schema({
   x: t.float64(),
   y: t.float64(),
   aim: t.float64(),
+  shotsFired: t.uint16().default(0),
 }, "ArenaPlayer");
 
 export const ArenaProjectile = schema({
   x: t.float64(),
   y: t.float64(),
+  aim: t.float64(),
 }, "ArenaProjectile");
 
 export const ArenaGroundItem = schema({
