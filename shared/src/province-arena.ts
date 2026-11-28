@@ -1,8 +1,10 @@
 import type { ArenaPoint } from "./arena.ts";
+import { seededRandom } from "./seeded-random.ts";
 import { worldMap } from "./world-map.ts";
 
 export type ArenaEdge = { from: ArenaPoint; to: ArenaPoint };
 export type ArenaBorder = { edges: ArenaEdge[]; neighborId?: string };
+export type ArenaTree = ArenaPoint & { radius: number };
 export type ProvinceArena = {
   width: number;
   height: number;
@@ -10,6 +12,7 @@ export type ProvinceArena = {
   edges: ArenaEdge[];
   borders: ArenaBorder[];
   capturePoint: ArenaPoint;
+  trees: ArenaTree[];
 };
 export const arenaMaxDimension = 2400;
 
@@ -74,7 +77,24 @@ export function arenaBoundaryDistance(edges: readonly ArenaEdge[], origin: Arena
   return closest;
 }
 
-export function canTraverseArena(edges: readonly ArenaEdge[], from: ArenaPoint, to: ArenaPoint, radius: number): boolean {
+export function arenaShotDistance(layout: ProvinceArena, origin: ArenaPoint, dx: number, dy: number, limit: number): number {
+  let closest = arenaBoundaryDistance(layout.edges, origin, dx, dy, limit);
+  for (const tree of layout.trees) {
+    const x = tree.x - origin.x, y = tree.y - origin.y;
+    const forward = x * dx + y * dy;
+    const sideways = x * dy - y * dx;
+    const chordSquared = tree.radius ** 2 - sideways ** 2;
+    if (chordSquared < 0) continue;
+    const halfChord = Math.sqrt(chordSquared);
+    if (forward + halfChord < 0) continue;
+    closest = Math.min(closest, Math.max(0, forward - halfChord));
+  }
+  return closest;
+}
+
+export function canTraverseArena(
+  edges: readonly ArenaEdge[], from: ArenaPoint, to: ArenaPoint, radius: number, trees: readonly ArenaTree[] = [],
+): boolean {
   if (!containsArenaPoint(edges, to, radius)) return false;
   const dx = to.x - from.x, dy = to.y - from.y;
   const distance = Math.hypot(dx, dy);
@@ -82,7 +102,8 @@ export function canTraverseArena(edges: readonly ArenaEdge[], from: ArenaPoint, 
   if (arenaBoundaryDistance(edges, from, dx / distance, dy / distance, distance) < distance) return false;
   const travel = { from, to };
   const radiusSquared = radius ** 2;
-  return edges.every(edge => pointEdgeDistanceSquared(edge.from, travel) >= radiusSquared);
+  return edges.every(edge => pointEdgeDistanceSquared(edge.from, travel) >= radiusSquared)
+    && trees.every(tree => pointEdgeDistanceSquared(tree, travel) >= (radius + tree.radius) ** 2);
 }
 
 export function insetArenaEdge({ from, to }: ArenaEdge, along: number, inset: number): ArenaPoint {
@@ -92,6 +113,21 @@ export function insetArenaEdge({ from, to }: ArenaEdge, along: number, inset: nu
 }
 
 const layouts = new Map<string, ProvinceArena>();
+
+export function placeArenaTrees(layout: Omit<ProvinceArena, "trees">, seed: number): ArenaTree[] {
+  const random = seededRandom(seed);
+  const spacing = 136;
+  const trees: ArenaTree[] = [];
+  for (let y = spacing / 2; y < layout.height; y += spacing) {
+    for (let x = spacing / 2; x < layout.width; x += spacing) {
+      const tree = { x: x + (random() - 0.5) * 56, y: y + (random() - 0.5) * 56, radius: 9 };
+      if (random() > 0.66 || Math.hypot(tree.x - layout.capturePoint.x, tree.y - layout.capturePoint.y) < 124) continue;
+      // Keep the whole perimeter clear so edge spawns and narrow corridors stay connected.
+      if (containsArenaPoint(layout.edges, tree, 100)) trees.push(tree);
+    }
+  }
+  return trees;
+}
 
 export function getProvinceArena(territoryId: string): ProvinceArena {
   const cached = layouts.get(territoryId);
@@ -131,7 +167,9 @@ export function getProvinceArena(territoryId: string): ProvinceArena {
       closest = distance;
     }
   }
-  const layout = { width, height, rings, edges, borders, capturePoint };
+  const geometry = { width, height, rings, edges, borders, capturePoint };
+  const seed = Math.round(seedX * 2) * 65536 + Math.round(seedY * 2);
+  const layout = { ...geometry, trees: placeArenaTrees(geometry, seed) };
   layouts.set(territoryId, layout);
   return layout;
 }

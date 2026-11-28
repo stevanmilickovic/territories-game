@@ -29,9 +29,10 @@ export function stepArenaMovement(
   const distance = 180 * dt / Math.max(1, Math.hypot(input.moveX, input.moveY));
   let x = player.x + input.moveX * distance;
   let y = player.y + input.moveY * distance;
-  if ((x !== player.x || y !== player.y) && !canTraverseArena(layout.edges, player, { x, y }, arenaPlayerRadius)) {
-    if (x !== player.x && canTraverseArena(layout.edges, player, { x, y: player.y }, arenaPlayerRadius)) y = player.y;
-    else if (y !== player.y && canTraverseArena(layout.edges, player, { x: player.x, y }, arenaPlayerRadius)) x = player.x;
+  const canMoveTo = (point: ArenaPoint) => canTraverseArena(layout.edges, player, point, arenaPlayerRadius, layout.trees);
+  if ((x !== player.x || y !== player.y) && !canMoveTo({ x, y })) {
+    if (x !== player.x && canMoveTo({ x, y: player.y })) y = player.y;
+    else if (y !== player.y && canMoveTo({ x: player.x, y })) x = player.x;
     else ({ x, y } = player);
   }
   const aimX = input.aimX - x;

@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { arenaCaptureRadius, arenaPlayerRadius, arenaSpawnInset, stepArenaMovement } from "./arena.ts";
 import { pickAttackSpawn, selectAttackOrigin } from "./arena-spawn.ts";
-import { arenaBoundaryDistance, canTraverseArena, containsArenaPoint, getProvinceArena, pointEdgeDistanceSquared, type ProvinceArena } from "./province-arena.ts";
+import { arenaBoundaryDistance, arenaShotDistance, canTraverseArena, containsArenaPoint, getProvinceArena, placeArenaTrees, pointEdgeDistanceSquared, type ProvinceArena } from "./province-arena.ts";
 import { worldMap } from "./world-map.ts";
 
 function testLayout(coordinates: [number, number][]): ProvinceArena {
   const points = coordinates.map(([x, y]) => ({ x, y }));
   const ring = [...points, points[0]];
   const edges = points.map((from, index) => ({ from, to: ring[index + 1] }));
-  return { width: 400, height: 400, rings: [ring], edges, borders: [{ edges }], capturePoint: { x: 50, y: 50 } };
+  return { width: 400, height: 400, rings: [ring], edges, borders: [{ edges }], capturePoint: { x: 50, y: 50 }, trees: [] };
 }
 
 describe("province arenas", () => {
@@ -65,5 +65,26 @@ describe("province arenas", () => {
         }
       }
     }
+  });
+
+  it("generates repeatable trees with clearance from spawns and the capture point", () => {
+    const layout = getProvinceArena("province-01");
+    const first = placeArenaTrees(layout, 202);
+    expect(first.length).toBeGreaterThan(0);
+    expect(placeArenaTrees(layout, 202)).toEqual(first);
+    expect(placeArenaTrees(layout, 203)).not.toEqual(first);
+    for (const tree of first) {
+      expect(containsArenaPoint(layout.edges, tree, 100)).toBe(true);
+      expect(Math.hypot(tree.x - layout.capturePoint.x, tree.y - layout.capturePoint.y)).toBeGreaterThanOrEqual(124);
+    }
+  });
+
+  it("stops a bullet at the first trunk and keeps player movement out of its hitbox", () => {
+    const layout = testLayout([[0, 0], [200, 0], [200, 200], [0, 200]]);
+    layout.trees = [{ x: 100, y: 110, radius: 9 }, { x: 70, y: 110, radius: 9 }];
+    expect(arenaShotDistance(layout, { x: 20, y: 110 }, 1, 0, 200)).toBe(41);
+    expect(arenaShotDistance(layout, { x: 20, y: 120 }, 1, 0, 200)).toBe(180);
+    expect(canTraverseArena(layout.edges, { x: 20, y: 110 }, { x: 130, y: 110 }, 9, layout.trees)).toBe(false);
+    expect(canTraverseArena(layout.edges, { x: 20, y: 130 }, { x: 130, y: 130 }, 9, layout.trees)).toBe(true);
   });
 });

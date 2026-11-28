@@ -8,8 +8,9 @@ import {
   type ArenaPoint, type ArenaShot,
 } from "../../shared/src/arena";
 import type { Faction } from "../../shared/src/factions.ts";
-import { arenaBoundaryDistance, getProvinceArena } from "../../shared/src/province-arena";
+import { arenaShotDistance, getProvinceArena } from "../../shared/src/province-arena";
 import grassUrl from "./assets/battle/grass.png";
+import treeUrl from "./assets/battle/tree.png";
 
 const viewportSize = 480;
 const weaponSlot = new Phaser.Geom.Rectangle(viewportSize / 2 - 36, viewportSize - 52, 72, 40);
@@ -73,6 +74,7 @@ export default function ArenaView({ room, factions, provinceId }: {
 
       preload() {
         this.load.image("battle-grass", grassUrl);
+        this.load.image("battle-tree", treeUrl);
       }
 
       create() {
@@ -104,6 +106,10 @@ export default function ArenaView({ room, factions, provinceId }: {
         const floor = this.add.graphics();
         floor.lineStyle(2, 0xaabc95).strokeCircle(capturePoint.x, capturePoint.y, arenaCaptureRadius);
         this.markers = this.add.graphics();
+        this.textures.get("battle-tree").setFilter(Phaser.Textures.FilterMode.NEAREST);
+        for (const tree of layout.trees) {
+          this.add.image(tree.x, tree.y, "battle-tree").setOrigin(14 / 32, 27 / 32).setScale(2).setDepth(1.5);
+        }
         const hudStyle = {
           fontFamily: "sans-serif", fontSize: "15px", color: "#e8eddf", resolution: renderScale,
           stroke: "#172627", strokeThickness: 3,
@@ -326,7 +332,7 @@ export default function ArenaView({ room, factions, provinceId }: {
             this.predictedProjectiles.set(input.sentCount, {
               origin,
               aim,
-              range: arenaBoundaryDistance(layout.edges, origin, Math.cos(aim), Math.sin(aim), arenaWeapon.range),
+              range: arenaShotDistance(layout, origin, Math.cos(aim), Math.sin(aim), arenaWeapon.range),
               startedAt: now,
             });
           }

@@ -5,7 +5,7 @@ import {
   type ArenaPoint, type ArenaShot,
 } from "../../shared/src/arena.ts";
 import { ArenaGroundItem, ArenaInput, ArenaPlayer, ArenaProjectile, ArenaState } from "../../shared/src/arena-schema.ts";
-import { arenaMaxDimension, arenaBoundaryDistance, getProvinceArena, type ProvinceArena } from "../../shared/src/province-arena.ts";
+import { arenaMaxDimension, arenaShotDistance, getProvinceArena, type ProvinceArena } from "../../shared/src/province-arena.ts";
 import { pickAttackSpawn } from "../../shared/src/arena-spawn.ts";
 
 type ArenaMember = { guestSessionId: string; displayName: string; factionId: string; color: string };
@@ -192,7 +192,7 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
       position,
       directionX,
       directionY,
-      remainingDistance: arenaBoundaryDistance(this.layout.edges, shooter, directionX, directionY, arenaWeapon.range),
+      remainingDistance: arenaShotDistance(this.layout, shooter, directionX, directionY, arenaWeapon.range),
     });
   }
 
