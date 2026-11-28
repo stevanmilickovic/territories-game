@@ -9,6 +9,7 @@ import {
 } from "../../shared/src/arena";
 import type { Faction } from "../../shared/src/factions.ts";
 import { arenaBoundaryDistance, getProvinceArena } from "../../shared/src/province-arena";
+import grassUrl from "./assets/battle/grass.png";
 
 const viewportSize = 480;
 const weaponSlot = new Phaser.Geom.Rectangle(viewportSize / 2 - 36, viewportSize - 52, 72, 40);
@@ -70,6 +71,10 @@ export default function ArenaView({ room, factions, provinceId }: {
         range: number;
       }>();
 
+      preload() {
+        this.load.image("battle-grass", grassUrl);
+      }
+
       create() {
         const camera = this.cameras.main.setOrigin(0, 0).setZoom(renderScale);
         const context = this.game.canvas.getContext("2d");
@@ -80,20 +85,16 @@ export default function ArenaView({ room, factions, provinceId }: {
           for (const point of ring.slice(1)) boundary.lineTo(point.x, point.y);
           boundary.closePath();
         }
-        const grid = new Path2D();
-        for (let x = 32; x < width; x += 32) { grid.moveTo(x, 0); grid.lineTo(x, height); }
-        for (let y = 32; y < height; y += 32) { grid.moveTo(0, y); grid.lineTo(width, y); }
+        // Repeat the single tile in world coordinates so the pattern stays fixed as the camera moves.
+        const tile = this.textures.get("battle-grass").getSourceImage();
+        const grass = tile instanceof HTMLImageElement || tile instanceof HTMLCanvasElement
+          ? context.createPattern(tile, "repeat") : null;
         camera.on(Phaser.Cameras.Scene2D.Events.PRE_RENDER, () => {
           context.save();
           context.setTransform(renderScale, 0, 0, renderScale, -camera.scrollX * renderScale, -camera.scrollY * renderScale);
-          context.fillStyle = "#263c34";
+          context.imageSmoothingEnabled = false;
+          context.fillStyle = grass ?? "#263c34";
           context.fill(boundary, "evenodd");
-          context.save();
-          context.clip(boundary, "evenodd");
-          context.strokeStyle = "#41584d";
-          context.lineWidth = 1;
-          context.stroke(grid);
-          context.restore();
           context.strokeStyle = "#77988b";
           context.lineWidth = 2;
           context.stroke(boundary);
@@ -103,7 +104,10 @@ export default function ArenaView({ room, factions, provinceId }: {
         const floor = this.add.graphics();
         floor.lineStyle(2, 0xaabc95).strokeCircle(capturePoint.x, capturePoint.y, arenaCaptureRadius);
         this.markers = this.add.graphics();
-        const hudStyle = { fontFamily: "sans-serif", fontSize: "15px", color: "#e8eddf", resolution: renderScale };
+        const hudStyle = {
+          fontFamily: "sans-serif", fontSize: "15px", color: "#e8eddf", resolution: renderScale,
+          stroke: "#172627", strokeThickness: 3,
+        };
         this.healthLabel = this.add.text(12, 10, `Health ${arenaMaxHealth}/${arenaMaxHealth}`, hudStyle).setScrollFactor(0).setDepth(2);
         this.add.rectangle(12, 30, healthBarWidth, 8, 0x172627).setOrigin(0, 0).setScrollFactor(0).setDepth(2);
         this.healthBar = this.add.rectangle(13, 31, healthBarWidth - 2, 6, 0xb8cd9d).setOrigin(0, 0).setScrollFactor(0).setDepth(2);
