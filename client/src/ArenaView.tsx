@@ -13,7 +13,7 @@ import { arenaBoundaryDistance, getProvinceArena } from "../../shared/src/provin
 const viewportSize = 480;
 const weaponSlot = new Phaser.Geom.Rectangle(viewportSize / 2 - 36, viewportSize - 52, 72, 40);
 const itemHitRadius = 10;
-const damageHealthBarMs = 1500;
+const healthBarWidth = 112;
 const playerInterpolation = {
   x: "lerp",
   y: "lerp",
@@ -50,6 +50,8 @@ export default function ArenaView({ room, factions, provinceId }: {
       private itemPress = false;
       private draggingWeaponLife?: number;
       private hud!: Phaser.GameObjects.Text;
+      private healthLabel!: Phaser.GameObjects.Text;
+      private healthBar!: Phaser.GameObjects.Rectangle;
       private ownerLabel!: Phaser.GameObjects.Text;
       private captureLabel!: Phaser.GameObjects.Text;
       private captureBar!: Phaser.GameObjects.Rectangle;
@@ -61,8 +63,6 @@ export default function ArenaView({ room, factions, provinceId }: {
       private firePressed = false;
       private shotCooldown = 0;
       private hitUntil = 0;
-      private previousHealth?: number;
-      private damageHealthBarUntil = 0;
       private readonly predictedProjectiles = new Map<number, {
         origin: ArenaPoint;
         aim: number;
@@ -104,7 +104,10 @@ export default function ArenaView({ room, factions, provinceId }: {
         floor.lineStyle(2, 0xaabc95).strokeCircle(capturePoint.x, capturePoint.y, arenaCaptureRadius);
         this.markers = this.add.graphics();
         const hudStyle = { fontFamily: "sans-serif", fontSize: "15px", color: "#e8eddf", resolution: renderScale };
-        this.hud = this.add.text(12, 12, "", hudStyle).setScrollFactor(0).setDepth(2);
+        this.healthLabel = this.add.text(12, 10, `Health ${arenaMaxHealth}/${arenaMaxHealth}`, hudStyle).setScrollFactor(0).setDepth(2);
+        this.add.rectangle(12, 30, healthBarWidth, 8, 0x172627).setOrigin(0, 0).setScrollFactor(0).setDepth(2);
+        this.healthBar = this.add.rectangle(13, 31, healthBarWidth - 2, 6, 0xb8cd9d).setOrigin(0, 0).setScrollFactor(0).setDepth(2);
+        this.hud = this.add.text(12, 43, "", hudStyle).setScrollFactor(0).setDepth(2);
         this.ownerLabel = this.add.text(viewportSize - 12, 12, "", hudStyle).setOrigin(1, 0).setScrollFactor(0).setDepth(2);
         this.captureLabel = this.add.text(viewportSize - 12, 32, "", hudStyle).setOrigin(1, 0).setScrollFactor(0).setDepth(2);
         this.add.rectangle(viewportSize - 172, 52, 160, 6, 0x41584d).setOrigin(0, 0).setScrollFactor(0).setDepth(2);
@@ -116,7 +119,7 @@ export default function ArenaView({ room, factions, provinceId }: {
 
         const resizeScene = () => {
           camera.setZoom(renderScale);
-          for (const text of [this.hud, this.ownerLabel, this.captureLabel, this.slotLabel, ...this.nameLabels.values()]) {
+          for (const text of [this.hud, this.healthLabel, this.ownerLabel, this.captureLabel, this.slotLabel, ...this.nameLabels.values()]) {
             text.setResolution(renderScale);
           }
         };
@@ -173,6 +176,15 @@ export default function ArenaView({ room, factions, provinceId }: {
             left: keyboard.addKey("A"),
             right: keyboard.addKey("D"),
           };
+          const pickUpNearest = (event: KeyboardEvent) => {
+            if (event.target instanceof HTMLElement && event.target.closest("button, input, textarea, select, a, [contenteditable]")) return;
+            event.preventDefault();
+            if (event.repeat) return;
+            const player = room.state?.players.get(room.sessionId);
+            if (player?.health && !player.equippedWeaponId) room.send("pickUpNearestWeapon", player.life);
+          };
+          keyboard.on("keydown-SPACE", pickUpNearest);
+          this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => keyboard.off("keydown-SPACE", pickUpNearest));
         }
       }
 
@@ -267,8 +279,6 @@ export default function ArenaView({ room, factions, provinceId }: {
             this.shotCooldown = 0;
             this.predictedProjectiles.clear();
             this.hitUntil = 0;
-            this.previousHealth = undefined;
-            this.damageHealthBarUntil = 0;
           } else {
             predict.detach(player);
             predict.attach(player, playerInterpolation);
@@ -339,11 +349,8 @@ export default function ArenaView({ room, factions, provinceId }: {
           }
         }
 
-        if (this.previousHealth !== undefined && localPlayer.health < this.previousHealth) {
-          this.damageHealthBarUntil = now + damageHealthBarMs;
-        }
-        this.previousHealth = localPlayer.health;
-
+        this.healthLabel.setText(`Health ${localPlayer.health}/${arenaMaxHealth}`);
+        this.healthBar.setScale(localPlayer.health / arenaMaxHealth, 1);
         const hitFeedback = now < this.hitUntil ? "Hit" : "";
         const secondsToRespawn = Math.ceil((localPlayer.respawnAt - room.clock.serverNow()) / 1000);
         this.hud.setText(localPlayer.health > 0
@@ -383,17 +390,6 @@ export default function ArenaView({ room, factions, provinceId }: {
           if (localPlayer.health > 0 && Math.hypot(x - localX, y - localY) <= arenaPickupRadius) {
             this.markers.lineStyle(1, 0xe8eddf, id === hoveredItemId ? 1 : 0.35).strokeRect(x - 10, y - 5, 20, 10);
           }
-        }
-
-        const hoveringPlayer = this.input.manager.isOver && !pointer.wasTouch && !dragging
-          && !weaponSlot.contains(pointerX, pointerY)
-          && Math.hypot(pointerX + camera.scrollX - localX, pointerY + camera.scrollY - localY) <= arenaPlayerRadius;
-        if (localPlayer.health > 0 && (hoveringPlayer || now < this.damageHealthBarUntil)) {
-          const barWidth = 28;
-          const x = localX - barWidth / 2;
-          const y = localY + arenaPlayerRadius + 4;
-          this.markers.fillStyle(0x172627).fillRect(x, y, barWidth, 5);
-          this.markers.fillStyle(0xb8cd9d).fillRect(x + 1, y + 1, (barWidth - 2) * localPlayer.health / arenaMaxHealth, 3);
         }
 
         this.markers.fillStyle(0xffefae);

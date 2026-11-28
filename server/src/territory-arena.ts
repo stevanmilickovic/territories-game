@@ -58,17 +58,33 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
       if (typeof payload !== "object" || payload === null || !("itemId" in payload)
         || typeof payload.itemId !== "string" || !("life" in payload)) return false;
 
-      const player = this.state.players.get(client.sessionId);
-      if (!player || player.health === 0 || player.life !== payload.life || player.equippedWeaponId) return false;
-
-      const item = this.state.groundItems.get(payload.itemId);
-      if (!item || Math.hypot(player.x - item.x, player.y - item.y) > arenaPickupRadius) return false;
-
-      this.state.groundItems.delete(payload.itemId);
-      player.equippedWeaponId = item.weaponId;
-      return true;
+      return this.pickUpWeapon(client, payload.life, payload.itemId);
     },
+
+    pickUpNearestWeapon: (client: ArenaClient, life: unknown) => this.pickUpWeapon(client, life),
   };
+
+  private pickUpWeapon(client: ArenaClient, life: unknown, itemId?: string): boolean {
+    const player = this.state.players.get(client.sessionId);
+    if (!player || player.health === 0 || player.life !== life || player.equippedWeaponId) return false;
+
+    if (itemId === undefined) {
+      let closest = Infinity;
+      for (const [id, item] of this.state.groundItems) {
+        const distance = (player.x - item.x) ** 2 + (player.y - item.y) ** 2;
+        if (distance > arenaPickupRadius ** 2 || distance >= closest) continue;
+        closest = distance;
+        itemId = id;
+      }
+    }
+    if (itemId === undefined) return false;
+
+    const item = this.state.groundItems.get(itemId);
+    if (!item || Math.hypot(player.x - item.x, player.y - item.y) > arenaPickupRadius) return false;
+    this.state.groundItems.delete(itemId);
+    player.equippedWeaponId = item.weaponId;
+    return true;
+  }
 
   private dropEquippedWeapon(player: InstanceType<typeof ArenaPlayer>) {
     const { equippedWeaponId, x, y } = player;
