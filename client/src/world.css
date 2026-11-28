@@ -60,7 +60,7 @@ header p { color: #b7c7b9; }
   padding: 0.75rem 0.5rem 0;
 }
 
-.world-side-left { grid-area: left; }
+.world-side-left { grid-area: left; container-type: inline-size; }
 .world-side-right { grid-area: right; }
 
 @media (min-width: 68rem) {
@@ -91,7 +91,7 @@ header p { color: #b7c7b9; }
   overflow-wrap: anywhere;
 }
 
-.world-identity h1 { font-size: clamp(1rem, 3.5vw, 1.5rem); }
+.world-identity h1 { font-size: clamp(1rem, 14cqi, 1.5rem); }
 .world-identity p { font-size: 0.8rem; margin-top: 0.2rem; }
 .faction-heading {
   margin: 0;
