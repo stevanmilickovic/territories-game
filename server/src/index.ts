@@ -129,7 +129,15 @@ class WorldRoom extends Room {
       }).then((listing) => {
         const room = matchMaker.getLocalRoomById(listing.roomId);
         if (!(room instanceof TerritoryArena)) throw new Error("Territory arena must be local.");
-        room.onTerritoryCaptured = (factionId) => this.applyCapture(territoryId, factionId);
+        room.onTerritoryCaptured = (factionId, formerOwnerStillPresent) => {
+          this.applyCapture(territoryId, factionId, formerOwnerStillPresent);
+        };
+        room.onFactionLeft = (factionId) => {
+          const challenges = this.challengesByTerritory.get(territoryId);
+          if (!challenges?.delete(factionId)) return;
+          if (!challenges.size) this.challengesByTerritory.delete(territoryId);
+          this.broadcast("territoryActivity", this.getTerritoryActivity());
+        };
         room.onArenaEmpty = () => {
           if (this.challengesByTerritory.delete(territoryId)) {
             this.broadcast("territoryActivity", this.getTerritoryActivity());
@@ -174,21 +182,22 @@ class WorldRoom extends Room {
     if (!challenge) return "That faction is not contesting this territory.";
   }
 
-  private applyCapture(territoryId: string, factionId: string) {
+  private applyCapture(territoryId: string, factionId: string, formerOwnerStillPresent: boolean) {
     const formerOwner = this.ownership.get(territoryId);
     if (formerOwner === factionId) return;
 
     const challenges = this.challengesByTerritory.get(territoryId)
       ?? new Map<string, TerritoryChallenge>();
     challenges.delete(factionId);
-    if (formerOwner) {
+    if (formerOwner && formerOwnerStillPresent) {
       // The former defender can keep contesting the arena after losing ownership.
       challenges.set(formerOwner, {
         territoryId,
         challengerFactionId: formerOwner,
       });
     }
-    this.challengesByTerritory.set(territoryId, challenges);
+    if (challenges.size) this.challengesByTerritory.set(territoryId, challenges);
+    else this.challengesByTerritory.delete(territoryId);
     this.ownership.set(territoryId, factionId);
     this.broadcast("territoryActivity", this.getTerritoryActivity());
   }

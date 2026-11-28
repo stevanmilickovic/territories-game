@@ -44,9 +44,10 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
   private nextLife = 1;
   private nextGroundItemId = 1;
   onArenaEmpty?: () => void;
+  onFactionLeft?: (factionId: string) => void;
   getEntryError?: (guestSessionId: string, factionId: string) => string | undefined;
   getAttackOrigin?: (factionId: string) => string | undefined;
-  onTerritoryCaptured?: (factionId: string) => void;
+  onTerritoryCaptured?: (factionId: string, formerOwnerStillPresent: boolean) => void;
 
   messages = {
     dropWeapon: (client: ArenaClient, life: unknown) => {
@@ -145,7 +146,7 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
     state.captureTicks++;
     if (state.captureTicks < arenaCaptureTicks) return;
 
-    this.onTerritoryCaptured?.(holdingFactionId);
+    this.onTerritoryCaptured?.(holdingFactionId, this.hasFactionPlayers(state.ownerFactionId));
     this.edgeSpawns.delete(state.ownerFactionId);
     this.edgeSpawns.delete(holdingFactionId);
     state.ownerFactionId = holdingFactionId;
@@ -292,6 +293,13 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
     }));
   }
 
+  private hasFactionPlayers(factionId: string) {
+    for (const player of this.state.players.values()) {
+      if (player.factionId === factionId) return true;
+    }
+    return false;
+  }
+
   onLeave(client: ArenaClient) {
     const player = this.state.players.get(client.sessionId);
     const guestSessionId = client.auth?.guestSessionId;
@@ -307,7 +315,8 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
     }
     this.nextShotTick.delete(client.sessionId);
     this.state.players.delete(client.sessionId);
-    if (player && this.state.players.size === 0) {
+    if (!player) return;
+    if (this.state.players.size === 0) {
       this.projectiles = [];
       this.state.projectiles.clear();
       this.state.groundItems.clear();
@@ -316,6 +325,9 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
       this.state.captureTicks = 0;
       this.state.captureContested = false;
       this.onArenaEmpty?.();
+    } else if (!this.hasFactionPlayers(player.factionId)) {
+      this.edgeSpawns.delete(player.factionId);
+      this.onFactionLeft?.(player.factionId);
     }
   }
 }
