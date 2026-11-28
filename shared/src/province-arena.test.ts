@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { arenaCaptureRadius, arenaPlayerRadius, arenaSpawnInset, stepArenaMovement } from "./arena.ts";
+import { arenaAimFromMount, arenaCaptureRadius, arenaGunPivot, arenaPlayerRadius, arenaProjectilePath, arenaSpawnInset, stepArenaMovement } from "./arena.ts";
+import { arenaFiringAngle, arenaWeapon, completeArenaReload, dischargeArenaRound, equipArenaMagazine, startArenaReload } from "./arena.ts";
 import { pickAttackSpawn, selectAttackOrigin } from "./arena-spawn.ts";
 import { arenaBoundaryDistance, arenaShotDistance, canTraverseArena, containsArenaPoint, getProvinceArena, placeArenaTrees, pointEdgeDistanceSquared, type ProvinceArena } from "./province-arena.ts";
 import { worldMap } from "./world-map.ts";
@@ -12,6 +13,41 @@ function testLayout(coordinates: [number, number][]): ProvinceArena {
 }
 
 describe("province arenas", () => {
+  it("slows movement while aiming without changing the direction of aim", () => {
+    const layout = testLayout([[0, 0], [400, 0], [400, 400], [0, 400]]);
+    const player = { x: 100, y: 100, aim: 0 };
+    const input = { moveX: 1, moveY: 0, aimX: 200, aimY: 88 };
+    const hip = stepArenaMovement(player, input, 1 / 30, layout);
+    const aimed = stepArenaMovement(player, { ...input, aiming: true }, 1 / 30, layout);
+    expect(aimed.x - player.x).toBeCloseTo((hip.x - player.x) * 0.64);
+    expect(aimed.aim).toBe(hip.aim);
+  });
+
+  it("applies repeatable hip-fire spread without changing the projectile origin", () => {
+    const layout = testLayout([[0, 0], [400, 0], [400, 400], [0, 400]]);
+    const player = { x: 100, y: 100, aim: 0.4 };
+    const spread = Array.from({ length: 30 }, (_, sequence) => arenaFiringAngle(player.aim, false, sequence, 1));
+    expect(arenaFiringAngle(player.aim, true, 4, 1)).toBe(player.aim);
+    expect(arenaFiringAngle(player.aim, false, 4, 1)).toBe(spread[4]);
+    expect(Math.min(...spread)).toBeLessThan(player.aim);
+    expect(Math.max(...spread)).toBeGreaterThan(player.aim);
+    expect(spread.every(angle => Math.abs(angle - player.aim) <= Math.PI / 30)).toBe(true);
+    expect(arenaProjectilePath(layout, player, spread[4]).origin).toEqual(arenaGunPivot(player, player.aim));
+  });
+
+  it("manually reloads a partial magazine without allowing the timer to restart", () => {
+    const magazine = { magazineRounds: arenaWeapon.magazineSize, reloadAt: 0 };
+    expect(startArenaReload(magazine, 100)).toBe(false);
+    expect(dischargeArenaRound(magazine, 100)).toBe(true);
+    expect(startArenaReload(magazine, 200)).toBe(true);
+    const deadline = 200 + arenaWeapon.reloadMs;
+    expect(startArenaReload(magazine, 300)).toBe(false);
+    expect(dischargeArenaRound(magazine, 300)).toBe(false);
+    completeArenaReload(magazine, deadline - 1);
+    expect(magazine).toEqual({ magazineRounds: arenaWeapon.magazineSize - 1, reloadAt: deadline });
+    completeArenaReload(magazine, deadline);
+    expect(magazine).toEqual({ magazineRounds: arenaWeapon.magazineSize, reloadAt: 0 });
+  });
   it("gives every province a closed, scaled outline with a playable capture point", () => {
     for (const { id, neighborIds } of worldMap.territories) {
       const layout = getProvinceArena(id);
@@ -86,5 +122,49 @@ describe("province arenas", () => {
     expect(arenaShotDistance(layout, { x: 20, y: 120 }, 1, 0, 200)).toBe(180);
     expect(canTraverseArena(layout.edges, { x: 20, y: 110 }, { x: 130, y: 110 }, 9, layout.trees)).toBe(false);
     expect(canTraverseArena(layout.edges, { x: 20, y: 130 }, { x: 130, y: 130 }, 9, layout.trees)).toBe(true);
+  });
+
+  it("starts shots at the gun pivot and aims through the selected point", () => {
+    const layout = testLayout([[0, 0], [200, 0], [200, 200], [0, 200]]);
+    const player = { x: 50, y: 70 };
+    const target = { x: 100, y: 58 };
+    const aim = arenaAimFromMount(player, target, Math.PI);
+    const shot = arenaProjectilePath(layout, { ...player, aim });
+    expect(shot.origin).toEqual(arenaGunPivot(player, aim));
+    expect(shot).toEqual({ origin: { x: 55, y: 58 }, aim: 0, range: 145 });
+  });
+
+  it("blocks a shot when the gun pivot overhangs cover", () => {
+    const layout = testLayout([[0, 0], [200, 0], [200, 200], [0, 200]]);
+    const player = { x: 100, y: 10, aim: 0 };
+    expect(containsArenaPoint(layout.edges, player, arenaPlayerRadius)).toBe(true);
+    const shot = arenaProjectilePath(layout, player);
+    expect(shot.range).toBe(0);
+    expect(shot.origin.y).toBeCloseTo(0);
+  });
+});
+
+describe("arena magazines", () => {
+  it("fires a full magazine, automatically reloads, and resumes only after the deadline", () => {
+    const magazine = { magazineRounds: arenaWeapon.magazineSize, reloadAt: 0 };
+    for (let round = 0; round < arenaWeapon.magazineSize; round++) {
+      expect(dischargeArenaRound(magazine, 100)).toBe(true);
+    }
+    const deadline = 100 + arenaWeapon.reloadMs;
+    expect(magazine).toEqual({ magazineRounds: 0, reloadAt: deadline });
+    completeArenaReload(magazine, deadline - 1);
+    expect(dischargeArenaRound(magazine, deadline - 1)).toBe(false);
+    expect(magazine.reloadAt).toBe(deadline);
+    completeArenaReload(magazine, deadline);
+    expect(magazine).toEqual({ magazineRounds: arenaWeapon.magazineSize, reloadAt: 0 });
+    expect(dischargeArenaRound(magazine, deadline)).toBe(true);
+  });
+
+  it("keeps a picked-up rifle's rounds and automatically reloads an empty one", () => {
+    const magazine = { magazineRounds: 0, reloadAt: 0 };
+    equipArenaMagazine(magazine, 13, 50);
+    expect(magazine).toEqual({ magazineRounds: 13, reloadAt: 0 });
+    equipArenaMagazine(magazine, 0, 75);
+    expect(magazine).toEqual({ magazineRounds: 0, reloadAt: 75 + arenaWeapon.reloadMs });
   });
 });

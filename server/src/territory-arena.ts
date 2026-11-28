@@ -1,11 +1,12 @@
 import { ErrorCode, Room, ServerError, type Client } from "colyseus";
 import {
   arenaCaptureRadius, arenaCaptureTicks, arenaMaxHealth, arenaPickupRadius, arenaPlayerRadius,
-  arenaRespawnDelayMs, arenaTickRate, arenaWeapon, stepArenaMovement,
+  arenaProjectilePath, arenaRespawnDelayMs, arenaTickRate, arenaWeapon, completeArenaReload, dischargeArenaRound,
+  arenaFiringAngle, equipArenaMagazine, startArenaReload, stepArenaMovement,
   type ArenaPoint, type ArenaShot,
 } from "../../shared/src/arena.ts";
 import { ArenaGroundItem, ArenaInput, ArenaPlayer, ArenaProjectile, ArenaState } from "../../shared/src/arena-schema.ts";
-import { arenaMaxDimension, arenaShotDistance, getProvinceArena, type ProvinceArena } from "../../shared/src/province-arena.ts";
+import { arenaMaxDimension, getProvinceArena, type ProvinceArena } from "../../shared/src/province-arena.ts";
 import { pickAttackSpawn } from "../../shared/src/arena-spawn.ts";
 
 type ArenaMember = { guestSessionId: string; displayName: string; factionId: string; color: string };
@@ -83,17 +84,20 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
     if (!item || Math.hypot(player.x - item.x, player.y - item.y) > arenaPickupRadius) return false;
     this.state.groundItems.delete(itemId);
     player.equippedWeaponId = item.weaponId;
+    equipArenaMagazine(player, item.magazineRounds, this.clock.elapsedTime);
     return true;
   }
 
   private dropEquippedWeapon(player: InstanceType<typeof ArenaPlayer>) {
-    const { equippedWeaponId, x, y } = player;
+    const { equippedWeaponId, magazineRounds, x, y } = player;
     if (!equippedWeaponId) return false;
 
     this.state.groundItems.set(String(this.nextGroundItemId++), new ArenaGroundItem({
-      weaponId: equippedWeaponId, x, y,
+      weaponId: equippedWeaponId, magazineRounds, x, y,
     }));
     player.equippedWeaponId = "";
+    player.magazineRounds = 0;
+    player.reloadAt = 0;
     return true;
   }
 
@@ -161,6 +165,8 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
             aim: 0,
             health: arenaMaxHealth,
             equippedWeaponId: arenaWeapon.id,
+            magazineRounds: arenaWeapon.magazineSize,
+            reloadAt: 0,
             respawnAt: 0,
             life: this.nextLife++,
           });
@@ -168,32 +174,44 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
         }
         continue;
       }
+      const armed = player.equippedWeaponId === arenaWeapon.id;
+      if (armed) completeArenaReload(player, now);
       if (!input || input.life !== player.life) continue;
+      const aiming = armed && input.aiming;
+      input.aiming = aiming;
       Object.assign(player, stepArenaMovement(player, input, dt, this.layout));
-      if (input.fire && player.equippedWeaponId === arenaWeapon.id && tick >= (this.nextShotTick.get(sessionId) ?? 0)) {
+      if (armed && input.reload && startArenaReload(player, now)) continue;
+      if (input.fire && armed && tick >= (this.nextShotTick.get(sessionId) ?? 0) && dischargeArenaRound(player, now)) {
         this.nextShotTick.set(sessionId, tick + arenaWeapon.shotIntervalTicks);
-        this.spawnProjectile(sessionId, player, channel.consumedCount);
+        this.spawnProjectile(sessionId, player, channel.consumedCount, aiming);
       }
     }
   }
 
-  private spawnProjectile(shooterId: string, shooter: typeof ArenaPlayer.prototype, inputSequence: number) {
-    const { x, y, aim, factionId } = shooter;
+  private spawnProjectile(shooterId: string, shooter: typeof ArenaPlayer.prototype, inputSequence: number, aiming: boolean) {
+    const angle = arenaFiringAngle(shooter.aim, aiming, inputSequence, shooter.life);
+    const { aim, origin, range } = arenaProjectilePath(this.layout, shooter, angle);
+    const { x, y } = origin;
     const directionX = Math.cos(aim);
     const directionY = Math.sin(aim);
     const id = `${shooterId}:${inputSequence}`;
-    const position = new ArenaProjectile({ x, y, aim });
     shooter.shotsFired = (shooter.shotsFired + 1) & 0xffff;
+    if (range <= 0) {
+      const shot: ArenaShot = { projectileId: id, shooterId, from: origin, to: origin, hit: false };
+      this.broadcast("arenaShot", shot);
+      return;
+    }
+    const position = new ArenaProjectile({ x, y, aim, originX: x, originY: y, range });
     this.state.projectiles.set(id, position);
     this.projectiles.push({
       id,
       shooterId,
-      factionId,
-      origin: { x, y },
+      factionId: shooter.factionId,
+      origin,
       position,
       directionX,
       directionY,
-      remainingDistance: arenaShotDistance(this.layout, shooter, directionX, directionY, arenaWeapon.range),
+      remainingDistance: range,
     });
   }
 
@@ -235,7 +253,7 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
         }
       }
       this.state.projectiles.delete(projectile.id);
-      const shot: ArenaShot = { shooterId, from: projectile.origin, to, hit: Boolean(hit) };
+      const shot: ArenaShot = { projectileId: projectile.id, shooterId, from: projectile.origin, to, hit: Boolean(hit) };
       this.broadcast("arenaShot", shot);
       return false;
     });
@@ -268,6 +286,8 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
       factionId, color, displayName, ...this.getSpawn(client.auth), aim: 0,
       health: respawnAt ? 0 : arenaMaxHealth,
       equippedWeaponId: respawnAt ? "" : arenaWeapon.id,
+      magazineRounds: respawnAt ? 0 : arenaWeapon.magazineSize,
+      reloadAt: 0,
       respawnAt, life: this.nextLife++,
     }));
   }

@@ -251,7 +251,7 @@ function App() {
               <p role="status">You joined {arena.sideName}.</p>
             </header>
             <button type="button" onClick={() => setArena(null)}>Return to world map</button>
-            <p className="arena-controls">Move with WASD. Hold left click to fire. Drag your weapon out to drop it. Press Space or click to pick up a nearby weapon.</p>
+            <p className="arena-controls">Move with WASD. Hold right click to aim and left click to fire. Press R to reload. Drag your weapon out to drop it. Press Space or click to pick up a nearby weapon.</p>
           </div>
           <div className="world-side world-side-right">
             <ArenaMinimap key={arena.room.sessionId} room={arena.room} provinceId={arena.province.id} />
