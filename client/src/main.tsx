@@ -298,7 +298,7 @@ function App() {
 
   return (
     <main className="world-screen">
-      <section className="world" aria-label="World map">
+      <section className="world" data-world-map aria-label="World map">
         <div className="world-map-stage">
           <svg
             className="map"
