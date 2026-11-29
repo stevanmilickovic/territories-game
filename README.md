@@ -58,4 +58,6 @@ The [v0.1 plan](docs/versions/v0.1.md) covers the first playable local version. 
 
 ## Project status
 
+The [v0.4 plan](docs/versions/v0.4.md) covers the square-screen interface, pixel-art scale, ruins, grenades, and combat feedback.
+
 The local scaffold includes a React client and a Colyseus world room.
