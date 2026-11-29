@@ -39,6 +39,8 @@ function App() {
   const [activity, setActivity] = useState<TerritoryActivity | null>(null);
   const [territoryId, setTerritoryId] = useState("");
   const [provinceError, setProvinceError] = useState("");
+  const mapStage = useRef<HTMLDivElement>(null);
+  const provincePanel = useRef<HTMLElement>(null);
   const pendingEntry = useRef<symbol | null>(null);
   const owners = activity?.owners;
   const factionLabels = useMemo(() => factionMapLabels(owners ?? {}, factions), [owners, factions]);
@@ -104,6 +106,29 @@ function App() {
   }, [arena]);
 
   const territory = worldMap.territories.find(({ id }) => id === territoryId);
+  useEffect(() => {
+    const stage = mapStage.current;
+    const panel = provincePanel.current;
+    const shape = territoryId ? stage?.querySelector<SVGPathElement>(`#${CSS.escape(territoryId)}`) : null;
+    if (!stage || !panel || !shape) return;
+
+    function position() {
+      if (!stage || !panel || !shape) return;
+      const map = stage.getBoundingClientRect();
+      const province = shape.getBoundingClientRect();
+      const bounds = panel.getBoundingClientRect();
+      panel.style.left = `${Math.max(8, province.left - map.left - bounds.width - 8)}px`;
+      panel.style.top = `${Math.max(8, Math.min(map.height - bounds.height - 8,
+        (province.top + province.bottom) / 2 - map.top - bounds.height / 2))}px`;
+    }
+
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(stage);
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [territoryId, arena]);
+
   const ownAction = territory && getOwnBattleAction(territory);
   const canAttack = ownAction === "attack";
   const creationFlag = factionFlag().map((color, index) => paintedCells[index] ?? color);
@@ -299,7 +324,7 @@ function App() {
   return (
     <main className="world-screen">
       <section className="world" data-world-map aria-label="World map">
-        <div className="world-map-stage">
+        <div className="world-map-stage" ref={mapStage}>
           <svg
             className="map"
             viewBox={`0 0 ${worldMap.width} ${worldMap.height}`}
@@ -365,8 +390,9 @@ function App() {
             <h1>Territories Game</h1>
             <p role="status">Connected to the world as {displayName}.</p>
           </header>
+        </div>
           {selectedProvince && (
-            <section className="world-overlay province-panel" aria-labelledby="province-heading">
+            <section ref={provincePanel} className="world-overlay province-panel" aria-labelledby="province-heading">
               <div className="province-heading">
                 <h2 id="province-heading">{selectedProvince.name}</h2>
                 <button type="button" className="secondary-button" disabled={isSubmitting} onClick={() => selectProvince("")}>
@@ -397,7 +423,6 @@ function App() {
               </div>
             </section>
           )}
-        </div>
         <div className="world-side world-side-right">
           <section className="world-overlay" aria-labelledby="faction-heading">
             <h2 id="faction-heading" className="faction-heading">Faction</h2>
