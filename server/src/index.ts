@@ -16,7 +16,7 @@ import { TerritoryArena } from "./territory-arena.ts";
 type WorldClient = Client<{ auth: { displayName: string } }>;
 type ArenaReservation = Awaited<ReturnType<typeof matchMaker.reserveSeatFor>>;
 const hexColor = /^#[0-9a-f]{6}$/i;
-const invalidFlag = "Use 36 six-digit hex colors for the flag.";
+const invalidFlag = `Use ${flagCellCount} six-digit hex colors for the flag.`;
 
 function readFlag(value: unknown): FactionFlag | undefined {
   if (!Array.isArray(value) || value.length !== flagCellCount) return;

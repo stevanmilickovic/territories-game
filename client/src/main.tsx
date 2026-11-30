@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { ArenaState } from "../../shared/src/arena-schema";
 import { canAttackTerritory } from "../../shared/src/attack-eligibility";
 import type { ArenaEntryResult, TerritoryActivity } from "../../shared/src/challenges.ts";
-import { factionFlag, type FactionFlag as FlagColors, type FactionResult, type Faction } from "../../shared/src/factions";
+import { editableFactionFlag, factionFlag, type FactionFlag as FlagColors, type FactionResult, type Faction } from "../../shared/src/factions";
 import { worldMap } from "../../shared/src/world-map";
 import { battleFlagPosition, battleFlagSize, groupBattleFlags } from "./battle-flag-position";
 import { MapLabels } from "./MapLabels";
@@ -512,7 +512,7 @@ function App() {
                   ) : (
                     <button type="button" disabled={isSubmitting} onClick={() => {
                       setFactionColor(founded.color);
-                      setEditedFlag(factionFlag(founded));
+                      setEditedFlag(editableFactionFlag(founded));
                     }}>Edit faction</button>
                   )}
                 </div>

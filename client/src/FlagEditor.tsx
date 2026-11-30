@@ -58,7 +58,7 @@ export function FlagEditor({ flag, onPaint }: { flag: FactionFlag; onPaint: (ind
   return (
     <div className="flag-editor">
       <ColorPicker label="Flag paint color" color={brush} onChange={setBrush} />
-      <div className="flag-editor-grid" role="group" aria-label="Six by six flag pixels"
+      <div className="flag-editor-grid" role="group" aria-label={`${flagSize} by ${flagSize} flag pixels`}
         onPointerDown={startStroke} onPointerMove={paintStroke}
         onPointerUp={event => { paintStroke(event); stopStroke(event); }}
         onPointerCancel={stopStroke} onLostPointerCapture={stopStroke}

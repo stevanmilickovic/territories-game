@@ -7,7 +7,7 @@ import {
   arenaAimFromMount, arenaFiringAngle, arenaProjectilePath, arenaWeapon, stepArenaMovement,
   type ArenaPoint, type ArenaShot,
 } from "../../shared/src/arena";
-import { factionFlag, flagSize, type Faction } from "../../shared/src/factions.ts";
+import { factionFlag, type Faction } from "../../shared/src/factions.ts";
 import { getProvinceArena } from "../../shared/src/province-arena";
 import grassUrl from "./assets/battle/grass.png";
 import treeUrl from "./assets/battle/tree.png";
@@ -333,16 +333,18 @@ export default function ArenaView({ room, factions, provinceId }: {
           const poleHeight = 52;
           const top = y - poleHeight;
           const pixel = 3;
-          const size = flagSize * pixel;
+          const flag = factionFlag(owner);
+          const gridSize = Math.sqrt(flag.length);
+          const size = gridSize * pixel;
           const banner = this.captureBanner;
           banner.clear();
           banner.fillStyle(0x172627, 0.65).fillEllipse(x, y, 14, 6);
           banner.fillStyle(0x172627).fillRect(x - 2, top - 4, 4, poleHeight + 4);
           banner.fillStyle(0xd7c4a0).fillRect(x - 1, top - 3, 2, poleHeight + 3);
           banner.fillStyle(0x172627).fillRect(x + 1, top - 1, size + 2, size + 2);
-          factionFlag(owner).forEach((color, index) => {
+          flag.forEach((color, index) => {
             banner.fillStyle(Phaser.Display.Color.HexStringToColor(color).color)
-              .fillRect(x + 2 + index % flagSize * pixel, top + Math.floor(index / flagSize) * pixel, pixel, pixel);
+              .fillRect(x + 2 + index % gridSize * pixel, top + Math.floor(index / gridSize) * pixel, pixel, pixel);
           });
         }
       }
