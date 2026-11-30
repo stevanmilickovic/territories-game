@@ -317,6 +317,7 @@ button:disabled { opacity: 0.65; }
 .world[data-world-map] > .world-side-left { left: 0.5rem; }
 .world[data-world-map] > .world-side-right { right: 0.5rem; }
 .world[data-world-map] > .world-side-right { z-index: 3; pointer-events: none; }
+.world[data-world-map] > .world-side-right:has(#faction-panel:not([hidden])) { z-index: 5; }
 .faction-toggle, #faction-panel { pointer-events: auto; }
 .faction-toggle { justify-self: end; background: #172627; color: #e8eddf; }
 
@@ -332,7 +333,7 @@ button:disabled { opacity: 0.65; }
 
 .map-battle-flag {
   position: absolute;
-  z-index: 3;
+  z-index: 4;
   translate: -50% -50%;
   display: grid;
   place-items: center;
@@ -358,10 +359,17 @@ button:disabled { opacity: 0.65; }
 }
 
 .flag-overflow {
-  position: absolute;
-  z-index: 4;
-  inset: 0.5rem 0.5rem auto auto;
-  width: min(15rem, calc(100% - 1rem));
-  max-height: calc(100% - 1rem);
+  position: fixed;
+  inset: 0.5rem calc((100vw - min(100vw, 100dvh)) / 2 + 0.5rem) auto auto;
+  margin: 0;
+  padding: 0;
+  color: inherit;
+  width: min(15rem, calc(min(100vw, 100dvh) - 1rem));
+  max-height: calc(min(100vw, 100dvh) - 1rem);
   overflow: auto;
+}
+.flag-overflow::backdrop { background: rgb(10 19 19 / 45%); }
+
+@media (min-width: 68rem) {
+  .flag-overflow { top: calc((100dvh - min(100vw, 100dvh)) / 2 + 0.5rem); }
 }

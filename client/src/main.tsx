@@ -435,8 +435,9 @@ function App() {
             );
           })}
           {activeGroup && (
-            <section className="world-overlay flag-overflow" role="dialog" aria-labelledby="flag-overflow-heading"
-              onKeyDown={event => { if (event.key === "Escape") setOpenFlagGroup(""); }}>
+            <dialog ref={dialog => { if (dialog && !dialog.open) dialog.showModal(); }}
+              className="world-overlay flag-overflow" aria-labelledby="flag-overflow-heading"
+              onCancel={event => { event.preventDefault(); setOpenFlagGroup(""); }}>
               <div className="province-heading">
                 <h2 id="flag-overflow-heading">Attacking factions</h2>
                 <button type="button" onClick={() => setOpenFlagGroup("")}>Close</button>
@@ -444,7 +445,7 @@ function App() {
               <ul className="overlay-content province-challenges">
                 {activeGroup.flags.map(({ faction }) => <li key={faction.id}>{renderSide(faction, true)}</li>)}
               </ul>
-            </section>
+            </dialog>
           )}
         </div>
         <div className="world-side world-side-left">
