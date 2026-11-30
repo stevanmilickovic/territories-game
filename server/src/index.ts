@@ -36,6 +36,7 @@ class WorldRoom extends Room {
     worldMap.territories.map(({ id, ownerFactionId }) => [id, ownerFactionId]),
   );
   private readonly challengesByTerritory = new Map<string, Map<string, TerritoryChallenge>>();
+  private readonly sideCounts = new Map<string, Record<string, number>>();
   private readonly arenasByTerritory = new Map<string, ReturnType<typeof matchMaker.createRoom>>();
 
   messages = {
@@ -136,12 +137,14 @@ class WorldRoom extends Room {
           const challenges = this.challengesByTerritory.get(territoryId);
           if (!challenges?.delete(factionId)) return;
           if (!challenges.size) this.challengesByTerritory.delete(territoryId);
-          this.broadcast("territoryActivity", this.getTerritoryActivity());
         };
         room.onArenaEmpty = () => {
-          if (this.challengesByTerritory.delete(territoryId)) {
-            this.broadcast("territoryActivity", this.getTerritoryActivity());
-          }
+          this.challengesByTerritory.delete(territoryId);
+        };
+        room.onSideCountsChanged = counts => {
+          if (Object.keys(counts).length) this.sideCounts.set(territoryId, counts);
+          else this.sideCounts.delete(territoryId);
+          this.broadcast("territoryActivity", this.getTerritoryActivity());
         };
         room.getEntryError = (guestSessionId, factionId) => this.getArenaEntryError(territoryId, guestSessionId, factionId);
         room.getAttackOrigin = (factionId) => this.challengesByTerritory.get(territoryId)?.get(factionId)?.originTerritoryId;
@@ -205,6 +208,7 @@ class WorldRoom extends Room {
   private getTerritoryActivity(): TerritoryActivity {
     return {
       owners: Object.fromEntries(this.ownership),
+      sideCounts: Object.fromEntries(this.sideCounts),
       challenges: Array.from(this.challengesByTerritory.values()).flatMap(
         (challenges) => [...challenges.values()],
       ),

@@ -45,6 +45,7 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
   private nextGroundItemId = 1;
   onArenaEmpty?: () => void;
   onFactionLeft?: (factionId: string) => void;
+  onSideCountsChanged?: (counts: Record<string, number>) => void;
   getEntryError?: (guestSessionId: string, factionId: string) => string | undefined;
   getAttackOrigin?: (factionId: string) => string | undefined;
   onTerritoryCaptured?: (factionId: string, formerOwnerStillPresent: boolean) => void;
@@ -291,6 +292,15 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
       reloadAt: 0,
       respawnAt, life: this.nextLife++,
     }));
+    this.publishSideCounts();
+  }
+
+  private publishSideCounts() {
+    const counts: Record<string, number> = {};
+    for (const { factionId } of this.state.players.values()) {
+      counts[factionId] = (counts[factionId] ?? 0) + 1;
+    }
+    this.onSideCountsChanged?.(counts);
   }
 
   private hasFactionPlayers(factionId: string) {
@@ -329,5 +339,6 @@ export class TerritoryArena extends Room<{ client: ArenaClient; input: ArenaInpu
       this.edgeSpawns.delete(player.factionId);
       this.onFactionLeft?.(player.factionId);
     }
+    this.publishSideCounts();
   }
 }

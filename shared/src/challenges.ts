@@ -15,4 +15,5 @@ export type ArenaEntryResult<Reservation> =
 export type TerritoryActivity = {
   owners: Record<string, string | null>;
   challenges: TerritoryChallenge[];
+  sideCounts: Record<string, Record<string, number>>;
 };

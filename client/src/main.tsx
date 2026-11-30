@@ -335,13 +335,15 @@ function App() {
     ...marker, id: marker.flags.map(({ faction }) => faction.id).sort().join(","),
   })) : [];
   const activeGroup = markers.find(({ id, flags }) => id === openFlagGroup && flags.length > 1);
+  const sideCount = (factionId: string) => activity?.sideCounts[territoryId]?.[factionId] ?? 0;
 
   function renderSide(faction: Faction, canJoin: boolean) {
     return (
       <div className="province-side">
-        <button className="faction-display" type="button" aria-label={`Join ${faction.name}`}
+        <button className="faction-display" type="button" aria-label={`Join ${faction.name}, ${sideCount(faction.id)} players`}
           disabled={!canJoin || isSubmitting} onClick={() => void actOnTerritory(faction)}>
           <FactionFlag faction={faction} />{faction.name}
+          <span className="side-count">{sideCount(faction.id)}</span>
         </button>
         {!canJoin && <small>Only the owner can join this side outside a contest.</small>}
       </div>
@@ -416,11 +418,15 @@ function App() {
             const grouped = flags.length > 1;
             return (
               <button key={id} className="map-battle-flag" type="button" style={{ left: x, top: y }}
-                aria-label={grouped ? `Show ${flags.length} overlapping factions` : `Join ${faction.name} from the map`}
+                aria-label={grouped ? `Show ${flags.length} overlapping factions`
+                  : `Join ${faction.name} from the map, ${sideCount(faction.id)} players`}
                 aria-expanded={grouped ? id === openFlagGroup : undefined}
                 disabled={isSubmitting}
                 onClick={() => grouped ? setOpenFlagGroup(id === openFlagGroup ? "" : id) : void actOnTerritory(faction)}>
-                {grouped ? "•••" : <FactionFlag faction={faction} />}
+                {grouped ? "•••" : <>
+                  <FactionFlag faction={faction} />
+                  <span className="map-side-count">{sideCount(faction.id)}</span>
+                </>}
               </button>
             );
           })}
