@@ -6,6 +6,7 @@ import { canAttackTerritory } from "../../shared/src/attack-eligibility";
 import type { ArenaEntryResult, TerritoryActivity } from "../../shared/src/challenges.ts";
 import { factionFlag, type FactionFlag as FlagColors, type FactionResult, type Faction } from "../../shared/src/factions";
 import { worldMap } from "../../shared/src/world-map";
+import { battleFlagPosition } from "./battle-flag-position";
 import { MapLabels } from "./MapLabels";
 import { factionMapLabels } from "./faction-map-labels";
 import { ColorPicker } from "./ColorPicker";
@@ -311,6 +312,14 @@ function App() {
   const contested = Boolean(selectedProvince?.challenges.length);
   const canJoinDefender = contested || ownAction === "join";
 
+  const battleFlags = selectedProvince && contested ? [
+    ...selectedProvince.challenges.flatMap((challenge, index, all) => {
+      const faction = factionsById.get(challenge.challengerFactionId);
+      return faction ? [{ faction, ...battleFlagPosition(selectedProvince, challenge, index, all.length) }] : [];
+    }),
+    ...(selectedProvince.owner ? [{ faction: selectedProvince.owner, ...battleFlagPosition(selectedProvince) }] : []),
+  ] : [];
+
   function renderSide(faction: Faction, canJoin: boolean) {
     return (
       <div className="province-side">
@@ -386,6 +395,14 @@ function App() {
               return !owner || owner === selectedOwner ? 1 : 0;
             }} />
           </svg>
+          {battleFlags.map(({ faction, x, y }) => (
+            <button key={faction.id} className="map-battle-flag" type="button"
+              style={{ left: `${x / worldMap.width * 100}%`, top: `${y / worldMap.height * 100}%` }}
+              aria-label={`Join ${faction.name} from the map`} disabled={isSubmitting}
+              onClick={() => void actOnTerritory(faction)}>
+              <FactionFlag faction={faction} />
+            </button>
+          ))}
         </div>
         <div className="world-side world-side-left">
           <header className="world-identity">

@@ -321,3 +321,21 @@ button:disabled { opacity: 0.65; }
   max-height: calc(100% - 1rem);
   overflow: auto;
 }
+
+.world[data-world-map] .world-map-stage { position: relative; }
+
+.map-battle-flag {
+  position: absolute;
+  z-index: 3;
+  translate: -50% -50%;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 4px;
+  min-height: 0;
+  background: #172627;
+  color: #e8eddf;
+}
+
+.map-battle-flag .faction-flag { width: 100%; }
