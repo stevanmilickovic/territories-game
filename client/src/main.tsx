@@ -207,13 +207,15 @@ function App() {
     setIsSubmitting(true);
     setError("");
     try {
-      const result: FactionResult = await room.request("updateFactionFlag", { factionId: founded.id, flag: editedFlag });
+      const result: FactionResult = await room.request("updateFactionFlag", {
+        factionId: founded.id, flag: editedFlag, color: factionColor,
+      });
       if (result.ok) {
         setFounded(result.faction);
         setEditedFlag(null);
       } else setError(result.error);
     } catch {
-      setError("Could not save the flag. Try again if you’re still connected.");
+      setError("Could not save the faction. Try again if you’re still connected.");
     } finally {
       setIsSubmitting(false);
     }
@@ -500,14 +502,18 @@ function App() {
                   {editedFlag ? (
                     <form onSubmit={saveFlag}>
                       <fieldset disabled={isSubmitting}>
+                        <ColorPicker label="Faction color" color={factionColor} onChange={setFactionColor} />
                         <FlagEditor flag={editedFlag} onPaint={(index, color) =>
                           setEditedFlag(flag => flag?.map((cell, pixel) => pixel === index ? color : cell) ?? null)} />
-                        <button type="submit">Save flag</button>
+                        <button type="submit">Save faction</button>
                         <button type="button" onClick={() => { setEditedFlag(null); setError(""); }}>Cancel</button>
                       </fieldset>
                     </form>
                   ) : (
-                    <button type="button" disabled={isSubmitting} onClick={() => setEditedFlag(factionFlag(founded))}>Edit flag</button>
+                    <button type="button" disabled={isSubmitting} onClick={() => {
+                      setFactionColor(founded.color);
+                      setEditedFlag(factionFlag(founded));
+                    }}>Edit faction</button>
                   )}
                 </div>
               ) : (

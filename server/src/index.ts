@@ -88,7 +88,11 @@ class WorldRoom extends Room {
       }
       const flag = "flag" in payload ? readFlag(payload.flag) : undefined;
       if (!flag) return { ok: false, error: invalidFlag };
-      return this.saveFaction(client.sessionId, { ...faction, flag });
+      const color = "color" in payload ? payload.color : faction.color;
+      if (typeof color !== "string" || !hexColor.test(color)) {
+        return { ok: false, error: "Use a six-digit hex color such as #369b72." };
+      }
+      return this.saveFaction(client.sessionId, { ...faction, flag, color: color.toLowerCase() });
     },
   };
 

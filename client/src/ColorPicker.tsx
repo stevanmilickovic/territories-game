@@ -45,6 +45,14 @@ export function ColorPicker({ label, color, onChange, name }: {
           ))}
         </div>
         <label>
+          Custom color
+          <input type="color" value={color} onChange={event => {
+            const value = event.target.value;
+            setHex(value);
+            onChange(value);
+          }} />
+        </label>
+        <label>
           Hex color
           <input value={hex} maxLength={7} spellCheck={false} onChange={event => {
             const value = event.target.value;

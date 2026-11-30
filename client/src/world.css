@@ -251,11 +251,13 @@ input, select { padding: 0.45rem 0.6rem; background: #253635; color: inherit; wi
 .color-picker-panel {
   position: fixed;
   inset: auto;
-  top: clamp(0.5rem, var(--picker-top), calc(100dvh - 11rem));
+  top: clamp(0.5rem, var(--picker-top), calc(100dvh - 16rem));
   left: var(--picker-left);
   translate: -100% 0;
   margin: 0;
   width: min(13rem, calc(100vw - 1rem));
+  max-height: calc(100dvh - 1rem);
+  overflow: auto;
   padding: 0.65rem;
   border: 1px solid #798b7e;
   background: #172627;
@@ -269,12 +271,13 @@ input, select { padding: 0.45rem 0.6rem; background: #253635; color: inherit; wi
 }
 .color-picker-panel.color-picker-beside {
   left: var(--picker-right-of-trigger);
-  top: clamp(0.5rem, var(--picker-top), calc(100dvh - 11rem));
+  top: clamp(0.5rem, var(--picker-top), calc(100dvh - 16rem));
   bottom: auto;
 }
 .color-picker-palette { display: grid; grid-template-columns: repeat(6, 1fr); gap: 0.25rem; margin-bottom: 0.6rem; }
 .color-picker-palette button { min-height: 0; aspect-ratio: 1; padding: 0; }
 .color-picker-palette button[aria-pressed="true"] { outline: 2px solid #e8eddf; }
+.color-picker-panel label + label { margin-top: 0.5rem; }
 button { background: #b8cd9d; color: #172c24; padding: 0.5rem 1rem; font-weight: bold; }
 button:enabled { cursor: pointer; }
 button:disabled { opacity: 0.65; }
