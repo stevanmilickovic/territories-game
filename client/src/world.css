@@ -313,6 +313,9 @@ button:disabled { opacity: 0.65; }
 
 .world[data-world-map] > .world-side-left { left: 0.5rem; }
 .world[data-world-map] > .world-side-right { right: 0.5rem; }
+.world[data-world-map] > .world-side-right { z-index: 3; pointer-events: none; }
+.faction-toggle, #faction-panel { pointer-events: auto; }
+.faction-toggle { justify-self: end; background: #172627; color: #e8eddf; }
 
 .world[data-world-map] > .province-panel {
   position: absolute;

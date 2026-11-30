@@ -42,6 +42,7 @@ function App() {
   const [provinceError, setProvinceError] = useState("");
   const [mapWidth, setMapWidth] = useState(0);
   const [openFlagGroup, setOpenFlagGroup] = useState("");
+  const [factionOpen, setFactionOpen] = useState(false);
   const mapStage = useRef<HTMLDivElement>(null);
   const provincePanel = useRef<HTMLElement>(null);
   const pendingEntry = useRef<symbol | null>(null);
@@ -75,6 +76,7 @@ function App() {
           setFactions([]);
           setFounded(null);
           setFactionColor(defaultFactionColor);
+          setFactionOpen(false);
           setPaintedCells({});
           setEditedFlag(null);
           setActivity(null);
@@ -482,7 +484,9 @@ function App() {
             </section>
           )}
         <div className="world-side world-side-right">
-          <section className="world-overlay" aria-labelledby="faction-heading">
+          <button className="faction-toggle" type="button" aria-expanded={factionOpen} aria-controls="faction-panel"
+            onClick={() => setFactionOpen(open => !open)}>Faction</button>
+          <section id="faction-panel" className="world-overlay" aria-labelledby="faction-heading" hidden={!factionOpen}>
             <h2 id="faction-heading" className="faction-heading">Faction</h2>
             <div className="overlay-content">
               {founded ? (
