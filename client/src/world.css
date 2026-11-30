@@ -339,3 +339,12 @@ button:disabled { opacity: 0.65; }
 }
 
 .map-battle-flag .faction-flag { width: 100%; }
+
+.flag-overflow {
+  position: absolute;
+  z-index: 4;
+  inset: 0.5rem 0.5rem auto auto;
+  width: min(15rem, calc(100% - 1rem));
+  max-height: calc(100% - 1rem);
+  overflow: auto;
+}

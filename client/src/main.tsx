@@ -6,7 +6,7 @@ import { canAttackTerritory } from "../../shared/src/attack-eligibility";
 import type { ArenaEntryResult, TerritoryActivity } from "../../shared/src/challenges.ts";
 import { factionFlag, type FactionFlag as FlagColors, type FactionResult, type Faction } from "../../shared/src/factions";
 import { worldMap } from "../../shared/src/world-map";
-import { battleFlagPosition } from "./battle-flag-position";
+import { battleFlagPosition, battleFlagSize, groupBattleFlags } from "./battle-flag-position";
 import { MapLabels } from "./MapLabels";
 import { factionMapLabels } from "./faction-map-labels";
 import { ColorPicker } from "./ColorPicker";
@@ -40,6 +40,8 @@ function App() {
   const [activity, setActivity] = useState<TerritoryActivity | null>(null);
   const [territoryId, setTerritoryId] = useState("");
   const [provinceError, setProvinceError] = useState("");
+  const [mapWidth, setMapWidth] = useState(0);
+  const [openFlagGroup, setOpenFlagGroup] = useState("");
   const mapStage = useRef<HTMLDivElement>(null);
   const provincePanel = useRef<HTMLElement>(null);
   const pendingEntry = useRef<symbol | null>(null);
@@ -106,6 +108,14 @@ function App() {
     };
   }, [arena]);
 
+  useEffect(() => {
+    const stage = mapStage.current;
+    if (!stage) return;
+    const observer = new ResizeObserver(([entry]) => setMapWidth(entry.contentRect.width));
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [room, arena]);
+
   const territory = worldMap.territories.find(({ id }) => id === territoryId);
   useEffect(() => {
     const stage = mapStage.current;
@@ -144,6 +154,7 @@ function App() {
   function selectProvince(id: string) {
     if (isSubmitting) return;
     setTerritoryId(id);
+    setOpenFlagGroup("");
     setProvinceError("");
   }
 
@@ -315,10 +326,15 @@ function App() {
   const battleFlags = selectedProvince && contested ? [
     ...selectedProvince.challenges.flatMap((challenge, index, all) => {
       const faction = factionsById.get(challenge.challengerFactionId);
-      return faction ? [{ faction, ...battleFlagPosition(selectedProvince, challenge, index, all.length) }] : [];
+      return faction ? [{ faction, defender: false, ...battleFlagPosition(selectedProvince, challenge, index, all.length) }] : [];
     }),
-    ...(selectedProvince.owner ? [{ faction: selectedProvince.owner, ...battleFlagPosition(selectedProvince) }] : []),
+    ...(selectedProvince.owner ? [{ faction: selectedProvince.owner, defender: true, ...battleFlagPosition(selectedProvince) }] : []),
   ] : [];
+
+  const markers = mapWidth >= battleFlagSize ? groupBattleFlags(battleFlags, mapWidth).map(marker => ({
+    ...marker, id: marker.flags.map(({ faction }) => faction.id).sort().join(","),
+  })) : [];
+  const activeGroup = markers.find(({ id, flags }) => id === openFlagGroup && flags.length > 1);
 
   function renderSide(faction: Faction, canJoin: boolean) {
     return (
@@ -395,14 +411,31 @@ function App() {
               return !owner || owner === selectedOwner ? 1 : 0;
             }} />
           </svg>
-          {battleFlags.map(({ faction, x, y }) => (
-            <button key={faction.id} className="map-battle-flag" type="button"
-              style={{ left: `${x / worldMap.width * 100}%`, top: `${y / worldMap.height * 100}%` }}
-              aria-label={`Join ${faction.name} from the map`} disabled={isSubmitting}
-              onClick={() => void actOnTerritory(faction)}>
-              <FactionFlag faction={faction} />
-            </button>
-          ))}
+          {markers.map(({ id, flags, x, y }) => {
+            const [{ faction }] = flags;
+            const grouped = flags.length > 1;
+            return (
+              <button key={id} className="map-battle-flag" type="button" style={{ left: x, top: y }}
+                aria-label={grouped ? `Show ${flags.length} overlapping factions` : `Join ${faction.name} from the map`}
+                aria-expanded={grouped ? id === openFlagGroup : undefined}
+                disabled={isSubmitting}
+                onClick={() => grouped ? setOpenFlagGroup(id === openFlagGroup ? "" : id) : void actOnTerritory(faction)}>
+                {grouped ? "•••" : <FactionFlag faction={faction} />}
+              </button>
+            );
+          })}
+          {activeGroup && (
+            <section className="world-overlay flag-overflow" role="dialog" aria-labelledby="flag-overflow-heading"
+              onKeyDown={event => { if (event.key === "Escape") setOpenFlagGroup(""); }}>
+              <div className="province-heading">
+                <h2 id="flag-overflow-heading">Attacking factions</h2>
+                <button type="button" onClick={() => setOpenFlagGroup("")}>Close</button>
+              </div>
+              <ul className="overlay-content province-challenges">
+                {activeGroup.flags.map(({ faction }) => <li key={faction.id}>{renderSide(faction, true)}</li>)}
+              </ul>
+            </section>
+          )}
         </div>
         <div className="world-side world-side-left">
           <header className="world-identity">
