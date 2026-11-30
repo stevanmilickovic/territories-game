@@ -314,9 +314,11 @@ function App() {
   function renderSide(faction: Faction, canJoin: boolean) {
     return (
       <div className="province-side">
-        <span className="faction-display"><FactionFlag faction={faction} />{faction.name}</span>
-        {canJoin && <button type="button" aria-label={`Join ${faction.name}`} disabled={isSubmitting}
-          onClick={() => void actOnTerritory(faction)}>Join</button>}
+        <button className="faction-display" type="button" aria-label={`Join ${faction.name}`}
+          disabled={!canJoin || isSubmitting} onClick={() => void actOnTerritory(faction)}>
+          <FactionFlag faction={faction} />{faction.name}
+        </button>
+        {!canJoin && <small>Only the owner can join this side outside a contest.</small>}
       </div>
     );
   }
