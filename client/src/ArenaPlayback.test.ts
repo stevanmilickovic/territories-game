@@ -30,6 +30,14 @@ describe("arena playback", () => {
     expect(sampleArenaFrame([frame(9, 20), frame(10, 25)], 11).x).toBe(25);
   });
 
+  it("eases playback speed when multiple snapshots arrive together", () => {
+    const playback = new ArenaPlayback();
+    playback.advance(10, 0);
+    const before = playback.advance(10, 16);
+    const after = playback.advance(13, 16);
+    expect(after - before).toBeCloseTo(0.48, 2);
+  });
+
   it("interpolates across the angle seam and switches attacks at the confirmed tick", () => {
     const frames = [
       { ...frame(1, 0), aim: 3.1 },

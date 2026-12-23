@@ -5,16 +5,20 @@ const ticksPerMs = arenaTickRate / 1000;
 
 export class ArenaPlayback {
   private tick?: number;
+  private pace = 1;
 
   advance(latestTick: number, elapsedMs: number) {
     const bufferedTick = latestTick - bufferTicks;
     // Recover from a suspended tab without replaying the old movement.
     if (this.tick === undefined || bufferedTick - this.tick > arenaTickRate) {
       this.tick = bufferedTick;
+      this.pace = 1;
     } else {
       const drift = bufferedTick - this.tick;
-      const pace = Math.max(0.9, Math.min(1.1, 1 + drift * 0.04));
-      this.tick = Math.min(latestTick, this.tick + elapsedMs * ticksPerMs * pace);
+      const targetPace = Math.max(0.9, Math.min(1.1, 1 + drift * 0.04));
+      // A packet can change the buffer depth instantly. Ease the correction across several frames.
+      this.pace += (targetPace - this.pace) * (1 - Math.exp(-elapsedMs / 180));
+      this.tick = Math.min(latestTick, this.tick + elapsedMs * ticksPerMs * this.pace);
     }
     return this.tick;
   }

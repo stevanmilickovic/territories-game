@@ -1,5 +1,12 @@
 import { schema, t, type SchemaType } from "@colyseus/schema";
 
+export const MovementInput = schema({
+  life: t.uint32(),
+  moveX: t.int8(),
+  moveY: t.int8(),
+}, "MovementInput");
+export type MovementInput = SchemaType<typeof MovementInput>;
+
 export const ArenaPlayer = schema({
   displayName: t.string(),
   color: t.string(),
@@ -9,6 +16,8 @@ export const ArenaPlayer = schema({
   life: t.uint32(),
   x: t.float64(),
   y: t.float64(),
+  vx: t.float64().default(0),
+  vy: t.float64().default(0),
   aim: t.float64(),
   attack: t.string().default(""),
   attackTick: t.uint8().default(0),

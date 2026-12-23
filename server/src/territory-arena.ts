@@ -1,11 +1,11 @@
 import { ErrorCode, Room, ServerError, type Client } from "colyseus";
 import {
   arenaCaptureRadius, arenaCaptureTicks, arenaMaxHealth, arenaRespawnDelayMs, arenaTickRate,
-  angleDelta, attackTicks, stepArenaMovement, strikeEnd, windupTicks, type ArenaInput, type ArenaPoint, type Pose,
+  angleDelta, attackTicks, stepArenaMovement, strikeEnd, windupTicks, type ArenaHit, type ArenaInput, type ArenaPoint, type Pose,
 } from "../../shared/src/arena.ts";
-import { ArenaPlayer, ArenaState } from "../../shared/src/arena-schema.ts";
+import { ArenaPlayer, ArenaState, MovementInput } from "../../shared/src/arena-schema.ts";
 import { getProvinceArena, type ProvinceArena } from "../../shared/src/province-arena.ts";
-import { bladeDamage, validInput } from "./melee.ts";
+import { bladeContact, validInput } from "./melee.ts";
 import { pickAttackSpawn } from "../../shared/src/arena-spawn.ts";
 
 type ArenaMember = { guestSessionId: string; displayName: string; factionId: string; color: string };
@@ -15,7 +15,7 @@ type Player = InstanceType<typeof ArenaPlayer>;
 
 function controls() {
   return {
-    vx: 0, vy: 0, sequence: 0, expires: 0,
+    sequence: 0, expires: 0,
     input: undefined as ArenaInput | undefined,
     strike: undefined as ArenaInput | undefined,
     strikeTurn: { total: 0, net: 0 },
@@ -23,10 +23,14 @@ function controls() {
   };
 }
 
-export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaState }> {
+export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaState; input: MovementInput }> {
   // The world room reuses the same arena even when all players return to the map.
   autoDispose = false;
   state = new ArenaState();
+  inputs = this.defineInput(MovementInput, {
+    bufferMaxSize: 6,
+    sanitize: { moveX: [-1, 1], moveY: [-1, 1] },
+  });
   patchRate = 1000 / arenaTickRate;
   private readonly controls = new Map<string, ReturnType<typeof controls>>();
   private readonly edgeSpawns = new Map<string, ArenaPoint>();
@@ -110,11 +114,12 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
     const now = this.clock.elapsedTime;
     const previous = new Map<Player, Pose>();
     for (const [id, player] of this.state.players) {
+      const movement = this.inputs.get(id).next();
       if (!player.health) {
         const member = this.clients.getById(id)?.auth;
         if (member && now >= player.respawnAt) {
           Object.assign(player, this.getSpawn(member), {
-            aim: 0, health: arenaMaxHealth, respawnAt: 0, life: this.nextLife++,
+            aim: 0, vx: 0, vy: 0, health: arenaMaxHealth, respawnAt: 0, life: this.nextLife++,
           });
           this.controls.set(id, controls());
         }
@@ -136,14 +141,10 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
         state.strikeTurn.total = 0;
         state.strikeTurn.net = 0;
       }
-      const command = input ? { ...input, aim: state.strike?.aim ?? input.aim } : { moveX: 0, moveY: 0, aim };
+      if (input) player.aim = state.strike?.aim ?? input.aim;
       state.strike = undefined;
-      const next = stepArenaMovement({ x, y, aim, vx: state.vx, vy: state.vy }, command, dt, this.layout);
-      state.vx = next.vx;
-      state.vy = next.vy;
-      player.x = next.x;
-      player.y = next.y;
-      player.aim = next.aim;
+      const axes = movement?.life === player.life ? movement : { moveX: 0, moveY: 0 };
+      Object.assign(player, stepArenaMovement(player, axes, dt, this.layout));
     }
 
     // Resolve simultaneous contacts against the same tick before applying deaths.
@@ -154,10 +155,16 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
       const attackerBefore = previous.get(attacker)!;
       for (const [target, oldTarget] of previous) {
         if (target.factionId === attacker.factionId || state.hit.has(target.life)) continue;
-        const amount = bladeDamage(this.layout, attackerBefore, attacker, oldTarget, target, state.strikeTurn);
-        if (!amount) continue;
+        const contact = bladeContact(this.layout, attackerBefore, attacker, oldTarget, target, state.strikeTurn);
+        if (!contact) continue;
         state.hit.add(target.life);
-        damage.set(target, (damage.get(target) ?? 0) + amount);
+        const pendingDamage = damage.get(target) ?? 0;
+        const appliedDamage = Math.min(contact.damage, target.health - pendingDamage);
+        damage.set(target, pendingDamage + appliedDamage);
+        const hit: ArenaHit = {
+          ...contact, damage: appliedDamage, attackerId: id, simulationTick: this.state.simulationTick,
+        };
+        this.broadcast("arenaHit", hit, { afterNextPatch: true });
       }
       const turn = angleDelta(attackerBefore.aim, attacker.aim);
       state.strikeTurn.total += Math.abs(turn);

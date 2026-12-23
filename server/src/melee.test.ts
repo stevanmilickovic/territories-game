@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { arenaTickRate, attackTicks, stepArenaMovement, strikeEnd, windupTicks } from "../../shared/src/arena.ts";
+import { MovementInput } from "../../shared/src/arena-schema.ts";
 import { getProvinceArena } from "../../shared/src/province-arena.ts";
-import { bladeDamage, validInput } from "./melee.ts";
+import { bladeContact, validInput } from "./melee.ts";
 import { TerritoryArena } from "./territory-arena.ts";
 
 const layout = getProvinceArena("province-01");
@@ -9,8 +10,8 @@ const origin = { ...layout.capturePoint, aim: 0 };
 const dt = 1 / arenaTickRate;
 
 describe("movement", () => {
-  it("accelerates, brakes gradually, stops and turns toward the latest aim", () => {
-    const input = { moveX: 1, moveY: 0, aim: Math.PI };
+  it("accelerates, brakes gradually and stops", () => {
+    const input = { moveX: 1, moveY: 0 };
     const initial = { ...origin, vx: 0, vy: 0 };
     const first = stepArenaMovement(initial, input, dt, layout);
     const second = stepArenaMovement(first, input, dt, layout);
@@ -22,14 +23,41 @@ describe("movement", () => {
     expect(coast.vx).toBeLessThan(second.vx);
     for (let i = 0; i < 30; i++) coast = stepArenaMovement(coast, release, dt, layout);
     expect(coast.vx).toBe(0);
-    expect(first.aim).toBe(Math.PI);
+  });
+
+  it("consumes one movement per tick, ignores a previous life and brakes on missing input", () => {
+    const room = new TerritoryArena();
+    room["layout"] = layout;
+    const client = {
+      sessionId: "walker",
+      auth: { factionId: "red", guestSessionId: "walker", displayName: "Walker", color: "#123456" },
+    } as Parameters<TerritoryArena["onJoin"]>[0];
+    room.onJoin(client);
+    const player = room.state.players.get(client.sessionId)!;
+    Object.assign(player, origin);
+    const axes = { moveX: 1, moveY: 0 };
+    const queue = [
+      new MovementInput({ ...axes, life: player.life - 1 }),
+      new MovementInput({ ...axes, life: player.life }),
+    ];
+    const channel = { ...room.inputs.get(client.sessionId) };
+    vi.spyOn(channel, "next").mockImplementation(() => queue.shift());
+    vi.spyOn(room.inputs, "get").mockReturnValue(channel);
+    room["stepPlayers"](dt);
+    expect(player).toMatchObject({ ...origin, vx: 0, vy: 0 });
+    const predicted = stepArenaMovement(player, axes, dt, layout);
+    room["stepPlayers"](dt);
+    expect(player).toMatchObject(predicted);
+    room["stepPlayers"](dt);
+    expect(player.vx).toBeLessThan(predicted.vx);
+    expect(player.vx).toBeGreaterThan(0);
   });
 });
 
 describe("sword contact", () => {
   function hit(attack: string, attackTick: number, x: number, y: number, turn = 0, strikeTurn?: { total: number; net: number }) {
     const target = { ...origin, x: origin.x + x, y: origin.y + y };
-    return bladeDamage(layout, { ...origin, aim: -turn }, { ...origin, attack, attackTick }, target, target, strikeTurn);
+    return bladeContact(layout, { ...origin, aim: -turn }, { ...origin, attack, attackTick }, target, target, strikeTurn)?.damage ?? 0;
   }
 
   it("checks the moving blade, excluding grip, backswing, recovery and out-of-reach opponents", () => {
@@ -64,12 +92,13 @@ describe("sword contact", () => {
   it("blocks damage through tree trunks", () => {
     const target = { ...origin, x: origin.x + 37 };
     const cover = { ...layout, trees: [{ ...origin, x: origin.x + 18, radius: 9 }] };
-    expect(bladeDamage(cover, origin, { ...origin, attack: "jab", attackTick: 20 }, target, target)).toBe(0);
+    expect(bladeContact(cover, origin, { ...origin, attack: "jab", attackTick: 20 }, target, target)).toBeUndefined();
   });
 });
 
 it("rejects invalid input, stale lives and replayed clicks, hits each enemy once, and spares allies", () => {
   const room = new TerritoryArena();
+  const broadcast = vi.spyOn(room, "broadcast");
   room["layout"] = layout;
   function join(id: string, factionId: string, offset: number) {
     const client = { sessionId: id, auth: { factionId, guestSessionId: id, displayName: id, color: "#123456" } } as Parameters<TerritoryArena["onJoin"]>[0];
@@ -81,7 +110,7 @@ it("rejects invalid input, stale lives and replayed clicks, hits each enemy once
   const { client, player } = join("one", "red", 0);
   const ally = join("two", "red", 30).player;
   const enemy = join("three", "blue", 30).player;
-  const command = { sequence: 1, life: player.life, aim: 0, moveX: 0, moveY: 0, attack: "jab" };
+  const command = { sequence: 1, life: player.life, aim: 0, attack: "jab" };
   expect(validInput({ ...command, aim: Infinity })).toBe(false);
   expect(validInput({ ...command, attack: "invalid" })).toBe(false);
   room.messages.control(client, { ...command, life: -1 });
@@ -97,6 +126,9 @@ it("rejects invalid input, stale lives and replayed clicks, hits each enemy once
   for (let i = 0; i < attackTicks; i++) room["stepPlayers"](dt);
   expect(ally.health).toBe(100);
   expect(enemy.health).toBe(71);
+  expect(broadcast).toHaveBeenCalledExactlyOnceWith("arenaHit", expect.objectContaining({
+    attackerId: client.sessionId, damage: 29, direction: 0,
+  }), { afterNextPatch: true });
   room.messages.control(client, command);
   room["stepPlayers"](dt);
   expect(player.attack).toBe("");
@@ -128,7 +160,7 @@ it("applies the latest aim on the next tick throughout the attack", () => {
   const player = room.state.players.get(client.sessionId)!;
   let sequence = 0;
   function step(aim: number, attack?: "left") {
-    room.messages.control(client, { life: player.life, sequence: ++sequence, moveX: 0, moveY: 0, aim, attack });
+    room.messages.control(client, { life: player.life, sequence: ++sequence, aim, attack });
     room["stepPlayers"](dt);
   }
 

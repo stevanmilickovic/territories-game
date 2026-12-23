@@ -6,9 +6,8 @@ import { arenaClearDistance, type ProvinceArena } from "../../shared/src/provinc
 
 export function validInput(value: unknown): value is ArenaInput {
   if (!value || typeof value !== "object") return false;
-  const { moveX, moveY, aim, sequence, life, attack } = value as ArenaInput;
+  const { aim, sequence, life, attack } = value as ArenaInput;
   return Number.isSafeInteger(sequence) && sequence > 0 && Number.isSafeInteger(life)
-    && Number.isInteger(moveX) && Math.abs(moveX) <= 1 && Number.isInteger(moveY) && Math.abs(moveY) <= 1
     && Number.isFinite(aim) && Math.abs(aim) <= Math.PI
     && (attack === undefined || attack === "left" || attack === "right" || attack === "jab");
 }
@@ -38,11 +37,11 @@ function turningMultiplier(degrees: number, turningWithBlade: boolean) {
   return 0.75 - 0.25 * Math.min(1, (degrees - 180) / 120);
 }
 
-export function bladeDamage(layout: ProvinceArena, previous: Pose,
+export function bladeContact(layout: ProvinceArena, previous: Pose,
   player: Pose & { attack: string; attackTick: number }, oldTarget: Pose, target: Pose,
   strikeTurn = { total: 0, net: 0 }) {
-  if (!player.attack || player.attackTick <= windupTicks || player.attackTick > strikeEnd) return 0;
-  if (Math.hypot(player.x - target.x, player.y - target.y) > 64) return 0;
+  if (!player.attack || player.attackTick <= windupTicks || player.attackTick > strikeEnd) return;
+  if (Math.hypot(player.x - target.x, player.y - target.y) > 64) return;
   // Subdivide the tick to check contacts along the blade sweep.
   const samples = 6;
   const turn = angleDelta(previous.aim, player.aim);
@@ -67,16 +66,21 @@ export function bladeDamage(layout: ProvinceArena, previous: Pose,
       const beforeWithoutTurn = edge(previous, player, (i - 1) / samples, aimAtContact);
       const baseTravel = Math.hypot(hitX - beforeWithoutTurn.gripX - beforeWithoutTurn.dx * reach,
         hitY - beforeWithoutTurn.gripY - beforeWithoutTurn.dy * reach);
-      const actualTravel = Math.hypot(hitX - before.gripX - before.dx * reach, hitY - before.gripY - before.dy * reach);
+      const bladeX = hitX - before.gripX - before.dx * reach;
+      const bladeY = hitY - before.gripY - before.dy * reach;
+      const actualTravel = Math.hypot(bladeX, bladeY);
       const reference = player.attack === "jab" ? 80 : 270;
       const damage = 17 + 14 * Math.min(2, baseTravel * samples * arenaTickRate / reference);
       const degrees = (strikeTurn.total + Math.abs(turn) * t) * 180 / Math.PI;
       const netTurn = strikeTurn.net + turn * t;
       const turningWithBlade = player.attack === "left" ? netTurn < 0 : player.attack === "right" ? netTurn > 0 : actualTravel > baseTravel;
       const multiplier = turningMultiplier(degrees, turningWithBlade);
-      return Math.round(damage * multiplier);
+      return {
+        x: hitX, y: hitY,
+        direction: actualTravel > 0.001 ? Math.atan2(bladeY, bladeX) : aimAtContact,
+        damage: Math.round(damage * multiplier),
+      };
     }
     before = blade;
   }
-  return 0;
 }

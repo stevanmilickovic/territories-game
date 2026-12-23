@@ -3,7 +3,19 @@ import { Mesh, Raycaster, Vector3 } from "three";
 import { getProvinceArena, containsArenaPoint } from "../../shared/src/province-arena";
 import { worldMap } from "../../shared/src/world-map";
 import { provinceFloor } from "./Battlefield";
+import { ClayBody } from "./ClayBody";
 import { SwordInput } from "./sword-input";
+
+it("keeps the sword grip in model coordinates when shaping the arms", () => {
+  const body = new ClayBody("#123456");
+  const grip = new Vector3(5, 12, 9);
+  const original = grip.clone();
+  body.pose(0, 0, 0, 0, grip);
+  body.pose(2, 1, 0.5, -0.4, grip);
+  expect(grip).toEqual(original);
+  body.geometry.dispose();
+  body.material.dispose();
+});
 
 describe("battlefield floor", () => {
   it.each(worldMap.territories.map(p => p.id))("matches server ground in %s", id => {

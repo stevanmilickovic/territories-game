@@ -1,15 +1,16 @@
-import type { Room } from "@colyseus/sdk";
+import { Predict, type Room } from "@colyseus/sdk";
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
-import type { ArenaState } from "../../shared/src/arena-schema";
+import { MovementInput, type ArenaPlayer, type ArenaState } from "../../shared/src/arena-schema";
 import {
-  angleDelta, arenaCaptureTicks, arenaMaxHealth, arenaRespawnDelayMs, arenaTickRate, type ArenaInput, type SwordAttack,
+  angleDelta, arenaCaptureTicks, arenaMaxHealth, arenaRespawnDelayMs, arenaTickRate, stepArenaMovement, type ArenaHit, type ArenaInput, type SwordAttack,
 } from "../../shared/src/arena";
 import type { Faction } from "../../shared/src/factions";
 import { getProvinceArena } from "../../shared/src/province-arena";
 import { battlefield } from "./Battlefield";
 import { Soldier, disposeMeshes } from "./Soldier";
 import { ArenaPlayback, sampleArenaFrame, type ArenaFrame } from "./ArenaPlayback";
+import { ArenaHitEffects } from "./ArenaHitEffects";
 import { SwordInput } from "./sword-input";
 
 type BattleRoom = Room<unknown, ArenaState>;
@@ -51,6 +52,8 @@ export default function ArenaView({ room, factions, provinceId }: {
       return;
     }
     const { renderer, scene, camera, canvas, setOwner, banner } = field;
+    const hitEffects = new ArenaHitEffects(scene, parent, room.sessionId);
+    const stopHits = room.onMessage<ArenaHit>("arenaHit", hit => hitEffects.queue(hit));
     type Model = {
       soldier: Soldier;
       label: HTMLElement;
@@ -68,6 +71,19 @@ export default function ArenaView({ room, factions, provinceId }: {
     const center = new THREE.Vector3();
     let sequence = 0;
     const playback = new ArenaPlayback();
+    const predict = Predict.get(room);
+    const movement = room.input({ type: MovementInput });
+    function predictMovement(player: InstanceType<typeof ArenaPlayer>) {
+      return predict.reconciler(player, {
+        input: movement,
+        fields: ["x", "y", "vx", "vy"],
+        smoothMs: 65,
+        step: ({ dt }, state, input) => {
+          Object.assign(state, stepArenaMovement(state, input, dt, layout));
+        },
+      });
+    }
+    let motion: ReturnType<typeof predictMovement> | undefined;
     let lastSend = 0;
     const gesture = new SwordInput();
     let aim = 0;
@@ -102,6 +118,10 @@ export default function ArenaView({ room, factions, provinceId }: {
         const { x, y, aim, attack, attackTick, health, life, respawnAt } = player;
         const pose = { x, y, aim, attack, attackTick, simulationTick };
         const model = models.get(id);
+        if (id === room.sessionId && (!model || (model.health && !health))) {
+          motion?.dispose();
+          motion = health ? predictMovement(player) : undefined;
+        }
         if (model) {
           if (health < model.health) model.soldier.hurt(receivedAt);
           model.health = health;
@@ -137,8 +157,6 @@ export default function ArenaView({ room, factions, provinceId }: {
       const player = room.state.players.get(room.sessionId);
       if (!player?.health) return;
       const command: ArenaInput = {
-        moveX: Number(keys.has("KeyD")) - Number(keys.has("KeyA")),
-        moveY: Number(keys.has("KeyS")) - Number(keys.has("KeyW")),
         sequence: ++sequence, life: player.life, aim,
       };
       if (attack) command.attack = attack;
@@ -172,10 +190,9 @@ export default function ArenaView({ room, factions, provinceId }: {
     window.addEventListener("keydown", event => {
       if (event.repeat || !["KeyW", "KeyA", "KeyS", "KeyD"].includes(event.code)) return;
       keys.add(event.code);
-      send();
     }, options);
     window.addEventListener("keyup", event => {
-      if (keys.delete(event.code)) send();
+      keys.delete(event.code);
     }, options);
     window.addEventListener("blur", () => {
       keys.clear();
@@ -190,7 +207,17 @@ export default function ArenaView({ room, factions, provinceId }: {
       const elapsed = Math.max(0, now - previous);
       previous = now;
       const renderTick = playback.advance(room.state.simulationTick, elapsed);
-      const localPose = local.health ? sampleArenaFrame(local.frames, renderTick) : local.frames.at(-1)!;
+      const steps = predict.tick(now);
+      if (motion) {
+        movement.data.life = local.life;
+        movement.data.moveX = Number(keys.has("KeyD")) - Number(keys.has("KeyA"));
+        movement.data.moveY = Number(keys.has("KeyS")) - Number(keys.has("KeyW"));
+        for (let i = 0; i < steps; i++) movement.send();
+      }
+      const confirmed = local.frames.at(-1)!;
+      const localPose = motion
+        ? { ...confirmed, x: motion.value("x"), y: motion.value("y") }
+        : confirmed;
       // Keep local sword timing responsive while the attack itself still comes from the server.
       const localSwing = local.health ? sampleArenaFrame(local.frames, renderTick + 1) : localPose;
       const follow = 1 - Math.exp(-elapsed / 150);
@@ -244,14 +271,18 @@ export default function ArenaView({ room, factions, provinceId }: {
         label.style.top = top + "px";
       }
       banner.material.opacity = obscured ? 0.22 : 1;
+      hitEffects.draw(now, renderTick, camera);
       if (now - lastSend >= tickMs - 1) send();
       renderer.render(scene, camera);
     });
     return () => {
       renderer.setAnimationLoop(null);
+      predict.dispose();
       events.abort();
       window.clearInterval(countdown);
       room.onStateChange.remove(receive);
+      stopHits();
+      hitEffects.dispose();
       for (const { label } of models.values()) label.remove();
       field.dispose();
     };

@@ -260,6 +260,17 @@ header p { color: #b7c7b9; }
 
 .arena-canvas canvas { cursor: crosshair; display: block; width: 100%; height: 100%; }
 
+.battle-damage-number {
+  position: absolute;
+  translate: -50% -50%;
+  color: #ffdf83;
+  font: 900 clamp(1.2rem, 3vmin, 1.85rem) / 1 system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  paint-order: stroke fill;
+  -webkit-text-stroke: 3px #421923;
+  pointer-events: none;
+}
+
 
 .arena-minimap {
   display: block;

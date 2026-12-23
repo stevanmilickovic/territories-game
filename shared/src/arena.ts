@@ -9,12 +9,16 @@ export const arenaCaptureRadius = 24;
 export const arenaCaptureTicks = 3 * arenaTickRate;
 
 export type ArenaPoint = { x: number; y: number };
+export type ArenaHit = ArenaPoint & {
+  direction: number;
+  damage: number;
+  attackerId: string;
+  simulationTick: number;
+};
 export type Pose = ArenaPoint & { aim: number };
 export type Motion = { vx: number; vy: number };
 export type SwordAttack = "left" | "right" | "jab";
 export type ArenaInput = {
-  moveX: number;
-  moveY: number;
   aim: number;
   life: number;
   sequence: number;
@@ -32,7 +36,7 @@ export function angleDelta(from: number, to: number) {
 }
 
 export function stepArenaMovement(
-  player: Pose & Motion, input: Pick<ArenaInput, "moveX" | "moveY" | "aim">,
+  player: ArenaPoint & Motion, input: { moveX: number; moveY: number },
   dt: number, layout: ProvinceArena,
 ) {
   const speed = 155 / Math.max(1, Math.hypot(input.moveX, input.moveY));
@@ -51,7 +55,7 @@ export function stepArenaMovement(
     if (x === player.x) vx = 0;
     if (y === player.y) vy = 0;
   }
-  return { x, y, vx, vy, aim: input.aim };
+  return { x, y, vx, vy };
 }
 
 function ease(t: number) {
