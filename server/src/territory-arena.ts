@@ -18,6 +18,7 @@ function controls() {
     sequence: 0, expires: 0,
     input: undefined as ArenaInput | undefined,
     strike: undefined as ArenaInput | undefined,
+    holding: false,
     strikeTurn: { total: 0, net: 0 },
     hit: new Set<number>(),
   };
@@ -53,7 +54,12 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
       state.sequence = input.sequence;
       state.input = input;
       state.expires = this.clock.elapsedTime + 300;
-      if (input.attack && !player.attack && !state.strike) state.strike = input;
+      // Only the original press can hold a strike. Releasing commits it even between ticks.
+      if (!input.holding) state.holding = false;
+      if (input.attack && !player.attack && !state.strike) {
+        state.strike = input;
+        state.holding = !!input.holding;
+      }
     },
   };
 
@@ -129,8 +135,9 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
       const { x, y, aim } = player;
       previous.set(player, { x, y, aim });
       const input = now < state.expires ? state.input : undefined;
+      if (!input) state.holding = false;
       if (player.attack) {
-        player.attackTick++;
+        if (!state.holding || player.attackTick !== windupTicks) player.attackTick++;
         if (player.attackTick >= attackTicks) {
           player.attack = "";
           player.attackTick = 0;

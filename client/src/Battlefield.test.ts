@@ -48,6 +48,22 @@ describe("battlefield floor", () => {
 });
 
 describe("mouse-directed attacks", () => {
+  it("previews a partial turn, loads a cut and clears stale progress", () => {
+    const gesture = new SwordInput();
+    gesture.move(1, 0, 0);
+    gesture.move(1, Math.tan(10 * Math.PI / 180), 20);
+    expect(gesture.charge(20)).toBeCloseTo(0.5);
+    expect(gesture.attack(20)).toBe("jab");
+    gesture.move(1, Math.tan(20 * Math.PI / 180), 50);
+    expect(gesture.charge(50)).toBe(1);
+    expect(gesture.attack(50)).toBe("left");
+    gesture.move(1, 0.36, 60);
+    expect(gesture.attack(60)).toBe("left");
+    expect(gesture.charge(231)).toBe(0);
+    gesture.move(1, 0.38, 240);
+    expect(gesture.attack(240)).toBe("jab");
+  });
+
   it("mirrors recent turns and returns to jabbing when aim settles", () => {
     const gesture = new SwordInput();
     gesture.move(0, -1, 0);
@@ -62,8 +78,8 @@ describe("mouse-directed attacks", () => {
 
   it("handles the angle seam and clears the last turn at the center", () => {
     const gesture = new SwordInput();
-    gesture.move(-1, 0.1, 0);
-    gesture.move(-1, -0.1, 10);
+    gesture.move(-1, 0.2, 0);
+    gesture.move(-1, -0.2, 10);
     expect(gesture.attack(20)).toBe("left");
     gesture.move(0, 0, 30);
     expect(gesture.attack(40)).toBe("jab");

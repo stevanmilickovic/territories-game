@@ -134,6 +134,34 @@ it("rejects invalid input, stale lives and replayed clicks, hits each enemy once
   expect(player.attack).toBe("");
 });
 
+it.each(["release", "tap", "timeout"])("respects the wind-up on %s", mode => {
+  const room = new TerritoryArena();
+  room["layout"] = layout;
+  const client = {
+    sessionId: "fighter",
+    auth: { factionId: "red", guestSessionId: "fighter", displayName: "Fighter", color: "#123456" },
+  } as Parameters<TerritoryArena["onJoin"]>[0];
+  room.onJoin(client);
+  const player = room.state.players.get(client.sessionId)!;
+  const press = { life: player.life, sequence: 1, attack: "left", holding: true, aim: 0 };
+  expect(validInput({ ...press, holding: "true" })).toBe(false);
+  room.messages.control(client, press);
+  const release = { life: player.life, sequence: 2, aim: 1 };
+  if (mode === "tap") room.messages.control(client, release);
+  room["stepPlayers"](dt);
+  for (let i = 0; i < windupTicks; i++) room["stepPlayers"](dt);
+  expect(player.attackTick).toBe(windupTicks);
+  if (mode !== "tap") {
+    room.messages.control(client, { ...release, holding: true });
+    for (let i = 0; i < attackTicks; i++) room["stepPlayers"](dt);
+    expect(player).toMatchObject({ attack: "left", attackTick: windupTicks, aim: 1 });
+    if (mode === "timeout") room.clock.elapsedTime += 301;
+    else room.messages.control(client, { ...release, sequence: 3 });
+  }
+  room["stepPlayers"](dt);
+  expect(player.attackTick).toBe(windupTicks + 1);
+});
+
 it("keeps the death pose when rejoining before respawn", () => {
   const room = new TerritoryArena();
   room["layout"] = layout;

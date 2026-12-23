@@ -32,6 +32,7 @@ export default function ArenaView({ room, factions, provinceId }: {
   provinceId: string;
 }) {
   const host = useRef<HTMLDivElement>(null);
+  const cursorRef = useRef<SVGSVGElement>(null);
   const currentFactions = useRef(factions);
   const [hud, setHud] = useState(() => readHud(room));
   const [failed, setFailed] = useState(false);
@@ -86,6 +87,9 @@ export default function ArenaView({ room, factions, provinceId }: {
     let motion: ReturnType<typeof predictMovement> | undefined;
     let lastSend = 0;
     const gesture = new SwordInput();
+    let held: { pointerId: number; attack: SwordAttack } | undefined;
+    const cursor = cursorRef.current!;
+    const swingDirection = new THREE.Vector3();
     let aim = 0;
     let displayedAim = 0;
     const tickMs = 1000 / arenaTickRate;
@@ -119,6 +123,7 @@ export default function ArenaView({ room, factions, provinceId }: {
         const pose = { x, y, aim, attack, attackTick, simulationTick };
         const model = models.get(id);
         if (id === room.sessionId && (!model || (model.health && !health))) {
+          held = undefined;
           motion?.dispose();
           motion = health ? predictMovement(player) : undefined;
         }
@@ -160,6 +165,7 @@ export default function ArenaView({ room, factions, provinceId }: {
         sequence: ++sequence, life: player.life, aim,
       };
       if (attack) command.attack = attack;
+      if (held) command.holding = true;
       room.send("control", command);
       lastSend = performance.now();
     }
@@ -167,7 +173,7 @@ export default function ArenaView({ room, factions, provinceId }: {
     function aimAt(event: PointerEvent) {
       const rect = canvas.getBoundingClientRect();
       pointer.set((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2);
-      gesture.move(pointer.x, -pointer.y, performance.now());
+      if (!held) gesture.move(pointer.x, -pointer.y, performance.now());
       const position = models.get(room.sessionId)?.soldier.root.position;
       if (position) updateAim(position.x, position.z);
     }
@@ -181,12 +187,40 @@ export default function ArenaView({ room, factions, provinceId }: {
       if (dx * dx + dy * dy > 16 ** 2) aim = Math.atan2(dy, dx);
     }
 
+    function positionCursor(event: PointerEvent) {
+      if (event.pointerType === "touch") return;
+      cursor.style.left = event.offsetX + "px";
+      cursor.style.top = event.offsetY + "px";
+      cursor.style.visibility = "visible";
+    }
+
+    function hideCursor() {
+      cursor.style.visibility = "hidden";
+    }
+
+    canvas.addEventListener("pointerenter", positionCursor, options);
+    canvas.addEventListener("pointermove", positionCursor, options);
+    canvas.addEventListener("pointerleave", hideCursor, options);
+    canvas.addEventListener("pointercancel", hideCursor, options);
     canvas.addEventListener("pointermove", aimAt, options);
     canvas.addEventListener("pointerdown", event => {
-      if (event.button !== 0) return;
+      const player = room.state.players.get(room.sessionId);
+      if (event.button !== 0 || held || !player?.health || player.attack) return;
       aimAt(event);
-      send(gesture.attack(performance.now()));
+      held = { pointerId: event.pointerId, attack: gesture.attack(performance.now()) };
+      canvas.setPointerCapture(event.pointerId);
+      send(held.attack);
     }, options);
+
+    function releaseAttack(event: PointerEvent) {
+      if (held?.pointerId !== event.pointerId) return;
+      held = undefined;
+      gesture.reset();
+      send();
+    }
+    canvas.addEventListener("pointerup", releaseAttack, options);
+    canvas.addEventListener("lostpointercapture", releaseAttack, options);
+    canvas.addEventListener("pointercancel", releaseAttack, options);
     window.addEventListener("keydown", event => {
       if (event.repeat || !["KeyW", "KeyA", "KeyS", "KeyD"].includes(event.code)) return;
       keys.add(event.code);
@@ -196,6 +230,7 @@ export default function ArenaView({ room, factions, provinceId }: {
     }, options);
     window.addEventListener("blur", () => {
       keys.clear();
+      held = undefined;
       gesture.reset();
       send();
     }, options);
@@ -229,6 +264,21 @@ export default function ArenaView({ room, factions, provinceId }: {
       updateAim(localPose.x, localPose.y);
       // Follow the mouse directly, with the same short blend in every attack phase.
       displayedAim += angleDelta(displayedAim, aim) * (1 - Math.exp(-elapsed / 18));
+      if (cursor.style.visibility === "visible") {
+        const charge = held
+          ? Number(held.attack === "left") - Number(held.attack === "right")
+          : gesture.charge(performance.now());
+        cursor.style.setProperty("--left", String(Math.max(0, charge)));
+        cursor.style.setProperty("--right", String(Math.max(0, -charge)));
+        cursor.classList.toggle("loaded", Math.abs(charge) === 1);
+        cursor.classList.toggle("busy", (!held && !!confirmed.attack) || !local.health);
+        if (charge !== 0) {
+          // Project the blade's lateral travel through the tilted camera.
+          swingDirection.set(-Math.sin(displayedAim), 0, Math.cos(displayedAim));
+          swingDirection.transformDirection(camera.matrixWorldInverse);
+          cursor.style.rotate = Math.atan2(-swingDirection.y, swingDirection.x) + "rad";
+        }
+      }
       setOwner(currentFactions.current.find(f => f.id === room.state.ownerFactionId));
       const flag = banner.position.clone().project(camera);
       const serverTime = room.clock.serverNow();
@@ -289,7 +339,14 @@ export default function ArenaView({ room, factions, provinceId }: {
   }, [room, provinceId]);
 
   return <>
-    <div className="arena-canvas" ref={host} aria-label="3D battlefield" />
+    <div className="arena-canvas" ref={host} aria-label="3D battlefield">
+      <svg ref={cursorRef} className="attack-cursor" aria-hidden="true"
+        width="64" height="64" viewBox="-20 -20 40 40" fill="currentColor">
+        <circle r="8" fill="none" stroke="currentColor" strokeWidth="1.25" />
+        <path className="cut-left" d="M -10 -4 L -17 0 L -10 4 Z" />
+        <path className="cut-right" d="M 10 -4 L 17 0 L 10 4 Z" />
+      </svg>
+    </div>
     {failed && <p className="battle-error" role="alert">The battlefield needs WebGL 2. Check browser graphics acceleration.</p>}
     <div className="battle-health">
       <strong>Health {hud.health}/{arenaMaxHealth}</strong>

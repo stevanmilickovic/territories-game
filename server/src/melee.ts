@@ -6,9 +6,10 @@ import { arenaClearDistance, type ProvinceArena } from "../../shared/src/provinc
 
 export function validInput(value: unknown): value is ArenaInput {
   if (!value || typeof value !== "object") return false;
-  const { aim, sequence, life, attack } = value as ArenaInput;
+  const { aim, sequence, life, attack, holding } = value as ArenaInput;
   return Number.isSafeInteger(sequence) && sequence > 0 && Number.isSafeInteger(life)
     && Number.isFinite(aim) && Math.abs(aim) <= Math.PI
+    && (holding === undefined || typeof holding === "boolean")
     && (attack === undefined || attack === "left" || attack === "right" || attack === "jab");
 }
 

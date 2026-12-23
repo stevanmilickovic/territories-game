@@ -295,7 +295,7 @@ function App() {
           <div className="battle-menu">
             <details>
               <summary>Controls</summary>
-              <p>Move with WASD. Aim with the mouse. Turn right and click to cut left, or turn left and click to cut right. Hold aim steady and click to jab. Turn with your swing for a harder hit.</p>
+              <p>Move with WASD. Aim with the mouse. Turn right and click to cut left, or turn left and click to cut right. Click with an empty ring to jab. A gold arrow shows your swing. Hold left click to wind up, then release to strike. Turn with your swing for a harder hit.</p>
             </details>
             <button type="button" onClick={() => setArena(null)}>Return to world map</button>
           </div>

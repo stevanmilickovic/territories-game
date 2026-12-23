@@ -23,6 +23,7 @@ export type ArenaInput = {
   life: number;
   sequence: number;
   attack?: SwordAttack;
+  holding?: boolean;
 };
 
 export const windupTicks = 12;

@@ -175,7 +175,7 @@ export class Soldier {
   private updateTrail(attack: string, tick: number, now: number) {
     const samples = this.samples;
     while (samples.length && now - samples[samples.length - 1].time > 145) samples.pop();
-    if (attack && tick >= windupTicks && tick <= strikeEnd) {
+    if (attack && tick > windupTicks && tick <= strikeEnd) {
       this.weapon.updateWorldMatrix(true, false);
       const at = (d: number, side = 0) => new THREE.Vector3(d, 0, side).applyMatrix4(this.weapon.matrixWorld);
       // A thrust travels along its own axis, so trace across the point to give the wake width.
