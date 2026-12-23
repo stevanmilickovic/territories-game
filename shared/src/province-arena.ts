@@ -77,7 +77,7 @@ export function arenaBoundaryDistance(edges: readonly ArenaEdge[], origin: Arena
   return closest;
 }
 
-export function arenaShotDistance(layout: ProvinceArena, origin: ArenaPoint, dx: number, dy: number, limit: number): number {
+export function arenaClearDistance(layout: ProvinceArena, origin: ArenaPoint, dx: number, dy: number, limit: number): number {
   let closest = arenaBoundaryDistance(layout.edges, origin, dx, dy, limit);
   for (const tree of layout.trees) {
     const x = tree.x - origin.x, y = tree.y - origin.y;

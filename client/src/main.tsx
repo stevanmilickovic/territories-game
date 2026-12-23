@@ -295,7 +295,7 @@ function App() {
           <div className="battle-menu">
             <details>
               <summary>Controls</summary>
-              <p>Move with WASD. Right click to aim. Left click fires and previews a sword motion. Press R to reload. Drag the slot out to drop your weapon. Press Space or click to pick it up.</p>
+              <p>Move with WASD. Aim with the mouse. Turn right and click to cut left, or turn left and click to cut right. Hold aim steady and click to jab. Turn with your swing for a harder hit.</p>
             </details>
             <button type="button" onClick={() => setArena(null)}>Return to world map</button>
           </div>

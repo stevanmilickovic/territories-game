@@ -3,6 +3,7 @@ import { Mesh, Raycaster, Vector3 } from "three";
 import { getProvinceArena, containsArenaPoint } from "../../shared/src/province-arena";
 import { worldMap } from "../../shared/src/world-map";
 import { provinceFloor } from "./Battlefield";
+import { SwordInput } from "./sword-input";
 
 describe("battlefield floor", () => {
   it.each(worldMap.territories.map(p => p.id))("matches server ground in %s", id => {
@@ -31,5 +32,28 @@ describe("battlefield floor", () => {
     expect(ray.intersectObject(floor)).toHaveLength(0);
     ray.ray.origin.x = 1;
     expect(ray.intersectObject(floor).length).toBeGreaterThan(0);
+  });
+});
+
+describe("mouse-directed attacks", () => {
+  it("mirrors recent turns and returns to jabbing when aim settles", () => {
+    const gesture = new SwordInput();
+    gesture.move(0, -1, 0);
+    gesture.move(0.01, -1, 10);
+    expect(gesture.attack(15)).toBe("jab");
+    gesture.move(0.5, -1, 20);
+    expect(gesture.attack(30)).toBe("left");
+    gesture.move(-0.5, -1, 50);
+    expect(gesture.attack(60)).toBe("right");
+    expect(gesture.attack(250)).toBe("jab");
+  });
+
+  it("handles the angle seam and clears the last turn at the center", () => {
+    const gesture = new SwordInput();
+    gesture.move(-1, 0.1, 0);
+    gesture.move(-1, -0.1, 10);
+    expect(gesture.attack(20)).toBe("left");
+    gesture.move(0, 0, 30);
+    expect(gesture.attack(40)).toBe("jab");
   });
 });

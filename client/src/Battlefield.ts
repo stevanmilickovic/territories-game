@@ -106,6 +106,8 @@ export function battlefield(parent: HTMLDivElement, layout: ProvinceArena) {
   part(scene, new THREE.CylinderGeometry(1, 1.5, 56, 8), "#81522a", x, 28, y);
   part(scene, new THREE.OctahedronGeometry(3), "#ffca60", x, 57, y);
   const banner = part(scene, new THREE.PlaneGeometry(22, 22), "#ffffff", x + 12, 44, y);
+  banner.material.transparent = true;
+  banner.material.depthWrite = false;
   banner.rotation.x = -Math.PI / 4;
   let previousOwner: Faction | undefined;
   function setOwner(owner?: Faction) {
@@ -127,7 +129,7 @@ export function battlefield(parent: HTMLDivElement, layout: ProvinceArena) {
     banner.material.needsUpdate = true;
   }
 
-  return { renderer, camera, scene, canvas, setOwner, dispose() {
+  return { renderer, camera, scene, canvas, setOwner, banner, dispose() {
     observer.disconnect();
     disposeMeshes(scene);
     renderer.dispose();
