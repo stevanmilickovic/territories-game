@@ -41,7 +41,7 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
   onArenaEmpty?: () => void;
   onFactionLeft?: (factionId: string) => void;
   onSideCountsChanged?: (counts: Record<string, number>) => void;
-  getEntryError?: (guestSessionId: string, factionId: string) => string | undefined;
+  getEntryError?: (factionId: string) => string | undefined;
   getAttackOrigin?: (factionId: string) => string | undefined;
   onTerritoryCaptured?: (factionId: string, formerOwnerStillPresent: boolean) => void;
 
@@ -200,7 +200,7 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
   onJoin(client: ArenaClient) {
     if (!client.auth) throw new Error("Missing arena reservation identity.");
     const { guestSessionId, displayName, factionId, color } = client.auth;
-    const entryError = this.getEntryError?.(guestSessionId, factionId);
+    const entryError = this.getEntryError?.(factionId);
     if (entryError) throw new ServerError(ErrorCode.APPLICATION_ERROR, entryError);
     for (const sessionId of this.state.players.keys()) {
       if (this.clients.getById(sessionId)?.auth?.guestSessionId === guestSessionId) {

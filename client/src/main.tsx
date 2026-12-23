@@ -324,7 +324,6 @@ function App() {
     return faction ? [faction] : [];
   });
   const contested = Boolean(selectedProvince?.challenges.length);
-  const canJoinDefender = contested || ownAction === "join";
 
   const battleFlags = selectedProvince && contested ? [
     ...selectedProvince.challenges.flatMap((challenge, index, all) => {
@@ -340,15 +339,14 @@ function App() {
   const activeGroup = markers.find(({ id, flags }) => id === openFlagGroup && flags.length > 1);
   const sideCount = (factionId: string) => activity?.sideCounts[territoryId]?.[factionId] ?? 0;
 
-  function renderSide(faction: Faction, canJoin: boolean) {
+  function renderSide(faction: Faction) {
     return (
       <div className="province-side">
         <button className="faction-display" type="button" aria-label={`Join ${faction.name}, ${sideCount(faction.id)} players`}
-          disabled={!canJoin || isSubmitting} onClick={() => void actOnTerritory(faction)}>
+          disabled={isSubmitting} onClick={() => void actOnTerritory(faction)}>
           <FactionFlag faction={faction} />{faction.name}
           <span className="side-count">{sideCount(faction.id)}</span>
         </button>
-        {!canJoin && <small>Only the owner can join this side outside a contest.</small>}
       </div>
     );
   }
@@ -442,7 +440,7 @@ function App() {
                 <button type="button" onClick={() => setOpenFlagGroup("")}>Close</button>
               </div>
               <ul className="overlay-content province-challenges">
-                {activeGroup.flags.map(({ faction }) => <li key={faction.id}>{renderSide(faction, true)}</li>)}
+                {activeGroup.flags.map(({ faction }) => <li key={faction.id}>{renderSide(faction)}</li>)}
               </ul>
             </dialog>
           )}
@@ -464,12 +462,12 @@ function App() {
               <div className="overlay-content">
                 <p>{contested ? "Contested" : "No active contest"}</p>
                 <h3 className="province-side-heading">Defender</h3>
-                {selectedProvince.owner ? renderSide(selectedProvince.owner, canJoinDefender) : <p>Unclaimed</p>}
+                {selectedProvince.owner ? renderSide(selectedProvince.owner) : <p>Unclaimed</p>}
                 {contested && (
                   <>
                     <h3 className="province-side-heading">Attackers</h3>
                     <ul className="province-challenges">
-                      {attackers.map(faction => <li key={faction.id}>{renderSide(faction, true)}</li>)}
+                      {attackers.map(faction => <li key={faction.id}>{renderSide(faction)}</li>)}
                     </ul>
                   </>
                 )}
@@ -477,7 +475,7 @@ function App() {
                   {canAttack && (
                     <button type="button" disabled={isSubmitting} onClick={() => void actOnTerritory("attack")}>Declare attack</button>
                   )}
-                  {activity && !contested && !canJoinDefender && !canAttack && (
+                  {activity && !contested && !ownAction && (
                     <p>{founded ? "Your faction can only attack neighboring provinces." : "Found a faction to declare an attack."}</p>
                   )}
                 </div>

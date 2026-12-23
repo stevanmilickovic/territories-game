@@ -123,7 +123,7 @@ class WorldRoom extends Room {
     if (!client.auth) return { ok: false, error: "Join the world again before entering an arena." };
     const faction = [...this.factionsByFounder.values()].find(({ id }) => id === factionId);
     if (!faction) return { ok: false, error: "Choose a valid faction." };
-    const entryError = this.getArenaEntryError(territoryId, client.sessionId, faction.id);
+    const entryError = this.getArenaEntryError(territoryId, faction.id);
     if (entryError) return { ok: false, error: entryError };
 
     let arena = this.arenasByTerritory.get(territoryId);
@@ -150,7 +150,7 @@ class WorldRoom extends Room {
           else this.sideCounts.delete(territoryId);
           this.broadcast("territoryActivity", this.getTerritoryActivity());
         };
-        room.getEntryError = (guestSessionId, factionId) => this.getArenaEntryError(territoryId, guestSessionId, factionId);
+        room.getEntryError = factionId => this.getArenaEntryError(territoryId, factionId);
         room.getAttackOrigin = (factionId) => this.challengesByTerritory.get(territoryId)?.get(factionId)?.originTerritoryId;
         return listing;
       }).catch((error: unknown) => {
@@ -179,14 +179,11 @@ class WorldRoom extends Room {
     return { ok: true, faction };
   }
 
-  private getArenaEntryError(territoryId: string, guestSessionId: string, factionId: string) {
-    const challenges = this.challengesByTerritory.get(territoryId);
-    if (factionId !== this.factionsByFounder.get(guestSessionId)?.id && !challenges?.size) {
-      return "You can join another faction only in a contested territory.";
-    }
+  private getArenaEntryError(territoryId: string, factionId: string) {
     if (this.ownership.get(territoryId) === factionId) return;
-    const challenge = challenges?.get(factionId);
-    if (!challenge) return "That faction is not contesting this territory.";
+    if (!this.challengesByTerritory.get(territoryId)?.has(factionId)) {
+      return "That faction is not contesting this territory.";
+    }
   }
 
   private applyCapture(territoryId: string, factionId: string, formerOwnerStillPresent: boolean) {
