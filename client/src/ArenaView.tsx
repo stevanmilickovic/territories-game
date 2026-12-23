@@ -3,15 +3,17 @@ import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import type { ArenaState } from "../../shared/src/arena-schema";
 import {
-  angleDelta, arenaCaptureTicks, arenaMaxHealth, arenaTickRate, type ArenaInput, type SwordAttack,
+  angleDelta, arenaCaptureTicks, arenaMaxHealth, arenaRespawnDelayMs, arenaTickRate, type ArenaInput, type SwordAttack,
 } from "../../shared/src/arena";
 import type { Faction } from "../../shared/src/factions";
 import { getProvinceArena } from "../../shared/src/province-arena";
 import { battlefield } from "./Battlefield";
 import { Soldier, disposeMeshes } from "./Soldier";
+import { ArenaPlayback, sampleArenaFrame, type ArenaFrame } from "./ArenaPlayback";
 import { SwordInput } from "./sword-input";
 
 type BattleRoom = Room<unknown, ArenaState>;
+
 
 function readHud(room: BattleRoom) {
   const { players, captureFactionId, captureTicks, captureContested, ownerFactionId } = room.state;
@@ -49,15 +51,13 @@ export default function ArenaView({ room, factions, provinceId }: {
       return;
     }
     const { renderer, scene, camera, canvas, setOwner, banner } = field;
-    type Frame = { x: number; y: number; aim: number; tick: number };
     type Model = {
       soldier: Soldier;
       label: HTMLElement;
       life: number;
       health: number;
-      from: Frame;
-      to: Frame;
-      attack: string;
+      respawnAt: number;
+      frames: ArenaFrame[];
     };
     const models = new Map<string, Model>();
     const keys = new Set<string>();
@@ -67,10 +67,11 @@ export default function ArenaView({ room, factions, provinceId }: {
     const target = new THREE.Vector3();
     const center = new THREE.Vector3();
     let sequence = 0;
-    let lastPatch = 0;
+    const playback = new ArenaPlayback();
     let lastSend = 0;
     const gesture = new SwordInput();
     let aim = 0;
+    let displayedAim = 0;
     const tickMs = 1000 / arenaTickRate;
     const events = new AbortController();
     const options = { signal: events.signal };
@@ -89,24 +90,26 @@ export default function ArenaView({ room, factions, provinceId }: {
       model.label.remove();
     }
     function receive() {
-      lastPatch = performance.now();
+      const receivedAt = performance.now();
       updateHud();
-      const players = room.state.players;
+      const { players, simulationTick } = room.state;
       for (const [id, model] of models) {
         if (players.get(id)?.life === model.life) continue;
         removeModel(model);
         models.delete(id);
       }
       for (const [id, player] of players) {
-        const { x, y, aim, attack, attackTick: tick, health, life } = player;
-        const pose = { x, y, aim, tick };
+        const { x, y, aim, attack, attackTick, health, life, respawnAt } = player;
+        const pose = { x, y, aim, attack, attackTick, simulationTick };
         const model = models.get(id);
         if (model) {
-          if (health < model.health) model.soldier.hurt(lastPatch);
+          if (health < model.health) model.soldier.hurt(receivedAt);
           model.health = health;
-          model.from = model.attack === attack ? model.to : { ...model.to, tick };
-          model.to = pose;
-          model.attack = attack;
+          model.respawnAt = respawnAt;
+          const frames = model.frames;
+          if (frames.at(-1)?.simulationTick === simulationTick) frames[frames.length - 1] = pose;
+          else frames.push(pose);
+          if (frames.length > arenaTickRate) frames.shift();
         } else {
           const soldier = new Soldier(player.color);
           scene.add(soldier.root, soldier.trail);
@@ -114,10 +117,11 @@ export default function ArenaView({ room, factions, provinceId }: {
           label.className = "soldier-name";
           label.textContent = player.displayName;
           parent.append(label);
-          models.set(id, { soldier, label, life, health, from: pose, to: pose, attack });
+          models.set(id, { soldier, label, life, health, respawnAt, frames: [pose] });
           if (id === room.sessionId) {
             center.set(x, 0, y);
             gesture.reset();
+            displayedAim = aim;
           }
         }
       }
@@ -146,16 +150,17 @@ export default function ArenaView({ room, factions, provinceId }: {
       const rect = canvas.getBoundingClientRect();
       pointer.set((event.clientX - rect.left) / rect.width * 2 - 1, 1 - (event.clientY - rect.top) / rect.height * 2);
       gesture.move(pointer.x, -pointer.y, performance.now());
-      updateAim();
+      const position = models.get(room.sessionId)?.soldier.root.position;
+      if (position) updateAim(position.x, position.z);
     }
 
-    function updateAim() {
-      const local = models.get(room.sessionId);
-      if (!local || pointer.length() < 0.045) return;
+    function updateAim(x: number, y: number) {
+      if (pointer.length() < 0.045) return;
       ray.setFromCamera(pointer, camera);
       ray.ray.intersectPlane(ground, target);
-      const position = local.soldier.root.position;
-      aim = Math.atan2(target.z - position.z, target.x - position.x);
+      const dx = target.x - x, dy = target.z - y;
+      // Keep tiny changes near the model from spinning its facing as the camera catches up.
+      if (dx * dx + dy * dy > 16 ** 2) aim = Math.atan2(dy, dx);
     }
 
     canvas.addEventListener("pointermove", aimAt, options);
@@ -182,32 +187,50 @@ export default function ArenaView({ room, factions, provinceId }: {
     renderer.setAnimationLoop(now => {
       const local = models.get(room.sessionId);
       if (!local) return;
-      // Draw one confirmed interval behind the server, stopping at the last received pose.
-      const blend = THREE.MathUtils.clamp((now - lastPatch) / tickMs, 0, 1);
-      const lerp = (a: number, b: number) => THREE.MathUtils.lerp(a, b, blend);
-      const follow = 1 - Math.exp(-Math.max(0, now - previous) / 65);
+      const elapsed = Math.max(0, now - previous);
       previous = now;
-      center.x += (lerp(local.from.x, local.to.x) - center.x) * follow;
-      center.z += (lerp(local.from.y, local.to.y) - center.z) * follow;
+      const renderTick = playback.advance(room.state.simulationTick, elapsed);
+      const localPose = local.health ? sampleArenaFrame(local.frames, renderTick) : local.frames.at(-1)!;
+      // Keep local sword timing responsive while the attack itself still comes from the server.
+      const localSwing = local.health ? sampleArenaFrame(local.frames, renderTick + 1) : localPose;
+      const follow = 1 - Math.exp(-elapsed / 150);
+      center.x += (localPose.x - center.x) * follow;
+      center.z += (localPose.y - center.z) * follow;
       camera.position.set(center.x, 640, center.z + 440);
       camera.lookAt(center);
       camera.updateMatrixWorld();
+      updateAim(localPose.x, localPose.y);
+      // Follow the mouse directly, with the same short blend in every attack phase.
+      displayedAim += angleDelta(displayedAim, aim) * (1 - Math.exp(-elapsed / 18));
       setOwner(currentFactions.current.find(f => f.id === room.state.ownerFactionId));
       const flag = banner.position.clone().project(camera);
+      const serverTime = room.clock.serverNow();
       let obscured = false;
       const labels: { x: number; y: number; width: number }[] = [];
-      for (const { soldier, label, health, from, to, attack } of models.values()) {
-        const px = lerp(from.x, to.x), py = lerp(from.y, to.y);
-        const angle = from.aim + angleDelta(from.aim, to.aim) * blend;
+      for (const model of models.values()) {
+        const { soldier, label, health, respawnAt, frames } = model;
+        let pose = localPose;
+        if (model !== local) {
+          pose = health ? sampleArenaFrame(frames, renderTick) : frames.at(-1)!;
+        }
+        const { x: px, y: py } = pose;
+        const { attack, attackTick } = model === local ? localSwing : pose;
+        const angle = model === local && health ? displayedAim : pose.aim;
         const screen = new THREE.Vector3(px, 26, py).project(camera);
         // Include the full blade reach outside the viewport.
-        soldier.root.visible = !!health && Math.abs(screen.x) < 1.25 && Math.abs(screen.y) < 1.25;
+        soldier.root.visible = Math.abs(screen.x) < 1.25 && Math.abs(screen.y) < 1.25;
         if (!soldier.root.visible) {
           label.hidden = true;
           soldier.trail.visible = false;
           continue;
         }
-        soldier.pose(px, py, angle, attack, lerp(from.tick, to.tick), now);
+        if (health) {
+          soldier.pose(px, py, angle, attack, attackTick, now);
+        } else {
+          soldier.fall(px, py, angle, serverTime - (respawnAt - arenaRespawnDelayMs));
+          label.hidden = true;
+          continue;
+        }
         if (Math.abs(screen.x - flag.x) < 0.09 && Math.abs(screen.y - flag.y) < 0.1) obscured = true;
         screen.set(px, 76, py).project(camera);
         label.hidden = Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1;
@@ -221,7 +244,6 @@ export default function ArenaView({ room, factions, provinceId }: {
         label.style.top = top + "px";
       }
       banner.material.opacity = obscured ? 0.22 : 1;
-      updateAim();
       if (now - lastSend >= tickMs - 1) send();
       renderer.render(scene, camera);
     });

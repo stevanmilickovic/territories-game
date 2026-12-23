@@ -57,9 +57,16 @@ export function battlefield(parent: HTMLDivElement, layout: ProvinceArena) {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   const canvas = renderer.domElement;
   parent.append(canvas);
+  const camera = new THREE.OrthographicCamera(-220, 220, 220, -220, 1, 1600);
   const resize = () => {
+    const { clientWidth: width, clientHeight: height } = parent;
+    if (!width || !height) return;
+    const halfWidth = camera.top * width / height;
+    camera.left = -halfWidth;
+    camera.right = halfWidth;
+    camera.updateProjectionMatrix();
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    renderer.setSize(parent.clientWidth, parent.clientHeight, false);
+    renderer.setSize(width, height, false);
   };
   const observer = new ResizeObserver(resize);
   observer.observe(parent);
@@ -70,7 +77,6 @@ export function battlefield(parent: HTMLDivElement, layout: ProvinceArena) {
   const sun = new THREE.DirectionalLight("#fff1d1", 2.15);
   sun.position.set(-4, 8, 3);
   scene.add(sun, new THREE.HemisphereLight("#fffdf2", "#b8bda2", 1.95));
-  const camera = new THREE.OrthographicCamera(-220, 220, 220, -220, 1, 1600);
   const floor = part(scene, provinceFloor(layout.rings), "#ffffff", 0, 0, 0);
   floor.material.map = meadow();
   const rim = [];

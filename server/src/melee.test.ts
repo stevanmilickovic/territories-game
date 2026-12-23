@@ -9,7 +9,7 @@ const origin = { ...layout.capturePoint, aim: 0 };
 const dt = 1 / arenaTickRate;
 
 describe("movement", () => {
-  it("accelerates, brakes gradually, stops and limits turning during attacks", () => {
+  it("accelerates, brakes gradually, stops and turns toward the latest aim", () => {
     const input = { moveX: 1, moveY: 0, aim: Math.PI };
     const initial = { ...origin, vx: 0, vy: 0 };
     const first = stepArenaMovement(initial, input, dt, layout);
@@ -22,15 +22,14 @@ describe("movement", () => {
     expect(coast.vx).toBeLessThan(second.vx);
     for (let i = 0; i < 30; i++) coast = stepArenaMovement(coast, release, dt, layout);
     expect(coast.vx).toBe(0);
-    expect(first.aim).toBeCloseTo(Math.PI / 20);
-    expect(stepArenaMovement(initial, input, dt, layout, true).aim).toBeCloseTo(Math.PI / 30);
+    expect(first.aim).toBe(Math.PI);
   });
 });
 
 describe("sword contact", () => {
-  function hit(attack: string, attackTick: number, x: number, y: number, turn = 0) {
+  function hit(attack: string, attackTick: number, x: number, y: number, turn = 0, strikeTurn?: { total: number; net: number }) {
     const target = { ...origin, x: origin.x + x, y: origin.y + y };
-    return bladeDamage(layout, { ...origin, aim: -turn }, { ...origin, attack, attackTick }, target, target);
+    return bladeDamage(layout, { ...origin, aim: -turn }, { ...origin, attack, attackTick }, target, target, strikeTurn);
   }
 
   it("checks the moving blade, excluding grip, backswing, recovery and out-of-reach opponents", () => {
@@ -48,9 +47,18 @@ describe("sword contact", () => {
 
   it("rewards turning with the blade and faster contact near the tip", () => {
     const normal = hit("left", 17, 32, 0);
-    expect(hit("left", 17, 32, 0, -0.1)).toBeGreaterThan(normal);
-    expect(hit("left", 17, 32, 0, 0.1)).toBeLessThan(normal);
+    const total = Math.PI / 4;
+    expect(hit("left", 17, 32, 0, 0, { total, net: -total })).toBe(Math.round(normal * 1.2));
+    expect(hit("left", 17, 32, 0, 0, { total, net: total })).toBe(Math.round(normal * 0.8));
     expect(hit("left", 17, 17, 0)).toBeLessThan(normal);
+  });
+
+  it("reduces wide turns based on distance turned, even if the fighter reverses", () => {
+    const normal = hit("left", 17, 32, 0);
+    for (const [degrees, multiplier] of [[120, 1], [180, 0.75], [300, 0.5], [360, 0.5]]) {
+      const total = degrees * Math.PI / 180;
+      expect(hit("left", 17, 32, 0, 0, { total, net: 0 })).toBe(Math.round(normal * multiplier));
+    }
   });
 
   it("blocks damage through tree trunks", () => {
@@ -82,11 +90,55 @@ it("rejects invalid input, stale lives and replayed clicks, hits each enemy once
   room.messages.control(client, command);
   room["stepPlayers"](dt);
   expect(player.attack).toBe("jab");
-  room.messages.control(client, { ...command, sequence: 2, attack: "left" });
+  room.messages.control(client, { ...command, sequence: 2, aim: Math.PI, attack: undefined });
+  room["stepPlayers"](dt);
+  expect(player.aim).toBe(Math.PI);
+  room.messages.control(client, { ...command, sequence: 3, attack: "left" });
   for (let i = 0; i < attackTicks; i++) room["stepPlayers"](dt);
   expect(ally.health).toBe(100);
   expect(enemy.health).toBe(71);
   room.messages.control(client, command);
   room["stepPlayers"](dt);
   expect(player.attack).toBe("");
+});
+
+it("keeps the death pose when rejoining before respawn", () => {
+  const room = new TerritoryArena();
+  room["layout"] = layout;
+  const client = {
+    sessionId: "first",
+    auth: { factionId: "red", guestSessionId: "guest", displayName: "Guest", color: "#123456" },
+  } as Parameters<TerritoryArena["onJoin"]>[0];
+  room.onJoin(client);
+  const fallen = { ...origin, aim: 1.2, health: 0, respawnAt: room.clock.elapsedTime + 2000 };
+  Object.assign(room.state.players.get(client.sessionId)!, fallen);
+  room.onLeave(client);
+  room.onJoin(client);
+  expect(room.state.players.get(client.sessionId)).toMatchObject(fallen);
+});
+
+it("applies the latest aim on the next tick throughout the attack", () => {
+  const room = new TerritoryArena();
+  room["layout"] = layout;
+  const client = {
+    sessionId: "fighter",
+    auth: { factionId: "red", guestSessionId: "fighter", displayName: "Fighter", color: "#123456" },
+  } as Parameters<TerritoryArena["onJoin"]>[0];
+  room.onJoin(client);
+  const player = room.state.players.get(client.sessionId)!;
+  let sequence = 0;
+  function step(aim: number, attack?: "left") {
+    room.messages.control(client, { life: player.life, sequence: ++sequence, moveX: 0, moveY: 0, aim, attack });
+    room["stepPlayers"](dt);
+  }
+
+  step(3.1, "left");
+  for (let i = 1; i < windupTicks - 1; i++) step(3.1);
+  for (let i = 0; i <= strikeEnd; i++) {
+    const aim = i % 2 === 0 ? -Math.PI : 0;
+    step(aim);
+    expect(player.aim).toBe(aim);
+  }
+  step(0);
+  expect(player.aim).toBe(0);
 });

@@ -1,0 +1,42 @@
+import { angleDelta, arenaTickRate, type Pose } from "../../shared/src/arena";
+
+const bufferTicks = 2;
+const ticksPerMs = arenaTickRate / 1000;
+
+export class ArenaPlayback {
+  private tick?: number;
+
+  advance(latestTick: number, elapsedMs: number) {
+    const bufferedTick = latestTick - bufferTicks;
+    // Recover from a suspended tab without replaying the old movement.
+    if (this.tick === undefined || bufferedTick - this.tick > arenaTickRate) {
+      this.tick = bufferedTick;
+    } else {
+      const drift = bufferedTick - this.tick;
+      const pace = Math.max(0.9, Math.min(1.1, 1 + drift * 0.04));
+      this.tick = Math.min(latestTick, this.tick + elapsedMs * ticksPerMs * pace);
+    }
+    return this.tick;
+  }
+}
+
+export type ArenaFrame = Pose & { simulationTick: number; attack: string; attackTick: number };
+
+export function sampleArenaFrame(frames: readonly ArenaFrame[], tick: number): ArenaFrame {
+  let index = frames.length - 1;
+  while (index > 0 && frames[index].simulationTick > tick) index--;
+  const from = frames[index];
+  const to = frames[index + 1];
+  if (!to || tick <= from.simulationTick) return from;
+  const blend = (tick - from.simulationTick) / (to.simulationTick - from.simulationTick);
+  return {
+    x: from.x + (to.x - from.x) * blend,
+    y: from.y + (to.y - from.y) * blend,
+    aim: from.aim + angleDelta(from.aim, to.aim) * blend,
+    simulationTick: tick,
+    attack: from.attack,
+    attackTick: from.attack === to.attack
+      ? from.attackTick + (to.attackTick - from.attackTick) * blend
+      : from.attackTick,
+  };
+}

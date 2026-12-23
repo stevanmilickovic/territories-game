@@ -15,6 +15,7 @@ export const ArenaPlayer = schema({
 }, "ArenaPlayer");
 
 export const ArenaState = schema({
+  simulationTick: t.uint32(),
   players: t.map(ArenaPlayer),
   ownerFactionId: t.string(),
   captureFactionId: t.string(),

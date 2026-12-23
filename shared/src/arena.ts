@@ -33,7 +33,7 @@ export function angleDelta(from: number, to: number) {
 
 export function stepArenaMovement(
   player: Pose & Motion, input: Pick<ArenaInput, "moveX" | "moveY" | "aim">,
-  dt: number, layout: ProvinceArena, attacking = false,
+  dt: number, layout: ProvinceArena,
 ) {
   const speed = 155 / Math.max(1, Math.hypot(input.moveX, input.moveY));
   const response = 1 - Math.exp(-dt * 8);
@@ -51,9 +51,7 @@ export function stepArenaMovement(
     if (x === player.x) vx = 0;
     if (y === player.y) vy = 0;
   }
-  const limit = (attacking ? Math.PI : 1.5 * Math.PI) * dt;
-  const turn = Math.max(-limit, Math.min(limit, angleDelta(player.aim, input.aim)));
-  return { x, y, vx, vy, aim: angleDelta(0, player.aim + turn) };
+  return { x, y, vx, vy, aim: input.aim };
 }
 
 function ease(t: number) {

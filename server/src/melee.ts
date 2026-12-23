@@ -17,10 +17,10 @@ function between(a: number, b: number, t: number) {
   return a + (b - a) * t;
 }
 
-function edge(previous: Pose, player: Pose & { attack: string; attackTick: number }, t: number) {
+function edge(previous: Pose, player: Pose & { attack: string; attackTick: number }, t: number,
+  aim = previous.aim + angleDelta(previous.aim, player.aim) * t) {
   const x = between(previous.x, player.x, t);
   const y = between(previous.y, player.y, t);
-  const aim = previous.aim + angleDelta(previous.aim, player.aim) * t;
   const hand = swordPose(player.attack, player.attackTick - 1 + t);
   return {
     x, y,
@@ -31,12 +31,21 @@ function edge(previous: Pose, player: Pose & { attack: string; attackTick: numbe
   };
 }
 
+function turningMultiplier(degrees: number, turningWithBlade: boolean) {
+  if (degrees <= 45) return 1 + (turningWithBlade ? 0.2 : -0.2) * degrees / 45;
+  if (degrees <= 120) return 1 + (turningWithBlade ? 0.2 : -0.2) * (120 - degrees) / 75;
+  if (degrees <= 180) return 1 - 0.25 * (degrees - 120) / 60;
+  return 0.75 - 0.25 * Math.min(1, (degrees - 180) / 120);
+}
+
 export function bladeDamage(layout: ProvinceArena, previous: Pose,
-  player: Pose & { attack: string; attackTick: number }, oldTarget: Pose, target: Pose) {
+  player: Pose & { attack: string; attackTick: number }, oldTarget: Pose, target: Pose,
+  strikeTurn = { total: 0, net: 0 }) {
   if (!player.attack || player.attackTick <= windupTicks || player.attackTick > strikeEnd) return 0;
   if (Math.hypot(player.x - target.x, player.y - target.y) > 64) return 0;
-  // Subdivide the tick so even a turning tip and an oncoming target move less than a body radius per sample.
+  // Subdivide the tick to check contacts along the blade sweep.
   const samples = 6;
+  const turn = angleDelta(previous.aim, player.aim);
   let before = edge(previous, player, 0);
   for (let i = 1; i <= samples; i++) {
     const t = i / samples;
@@ -53,11 +62,19 @@ export function bladeDamage(layout: ProvinceArena, previous: Pose,
         before = blade;
         continue;
       }
-      // Compare the same point along the edge at both times, including translation and body rotation.
-      const speed = Math.hypot(hitX - before.gripX - before.dx * reach,
-        hitY - before.gripY - before.dy * reach) * samples * arenaTickRate;
+      const aimAtContact = previous.aim + turn * t;
+      // Measure the same blade point without body rotation so a wide spin can't inflate its own baseline.
+      const beforeWithoutTurn = edge(previous, player, (i - 1) / samples, aimAtContact);
+      const baseTravel = Math.hypot(hitX - beforeWithoutTurn.gripX - beforeWithoutTurn.dx * reach,
+        hitY - beforeWithoutTurn.gripY - beforeWithoutTurn.dy * reach);
+      const actualTravel = Math.hypot(hitX - before.gripX - before.dx * reach, hitY - before.gripY - before.dy * reach);
       const reference = player.attack === "jab" ? 80 : 270;
-      return Math.round(17 + 14 * Math.min(2, speed / reference));
+      const damage = 17 + 14 * Math.min(2, baseTravel * samples * arenaTickRate / reference);
+      const degrees = (strikeTurn.total + Math.abs(turn) * t) * 180 / Math.PI;
+      const netTurn = strikeTurn.net + turn * t;
+      const turningWithBlade = player.attack === "left" ? netTurn < 0 : player.attack === "right" ? netTurn > 0 : actualTravel > baseTravel;
+      const multiplier = turningMultiplier(degrees, turningWithBlade);
+      return Math.round(damage * multiplier);
     }
     before = blade;
   }

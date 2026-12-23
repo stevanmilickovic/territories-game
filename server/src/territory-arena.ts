@@ -1,7 +1,7 @@
 import { ErrorCode, Room, ServerError, type Client } from "colyseus";
 import {
   arenaCaptureRadius, arenaCaptureTicks, arenaMaxHealth, arenaRespawnDelayMs, arenaTickRate,
-  attackTicks, stepArenaMovement, type ArenaInput, type ArenaPoint, type Pose,
+  angleDelta, attackTicks, stepArenaMovement, strikeEnd, windupTicks, type ArenaInput, type ArenaPoint, type Pose,
 } from "../../shared/src/arena.ts";
 import { ArenaPlayer, ArenaState } from "../../shared/src/arena-schema.ts";
 import { getProvinceArena, type ProvinceArena } from "../../shared/src/province-arena.ts";
@@ -18,6 +18,7 @@ function controls() {
     vx: 0, vy: 0, sequence: 0, expires: 0,
     input: undefined as ArenaInput | undefined,
     strike: undefined as ArenaInput | undefined,
+    strikeTurn: { total: 0, net: 0 },
     hit: new Set<number>(),
   };
 }
@@ -30,7 +31,7 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
   private readonly controls = new Map<string, ReturnType<typeof controls>>();
   private readonly edgeSpawns = new Map<string, ArenaPoint>();
   private layout!: ProvinceArena;
-  private readonly pendingRespawns = new Map<string, number>();
+  private readonly pendingRespawns = new Map<string, Pose & { respawnAt: number }>();
   private nextLife = 1;
   onArenaEmpty?: () => void;
   onFactionLeft?: (factionId: string) => void;
@@ -61,7 +62,9 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
     this.layout = getProvinceArena(territoryId);
     this.state.ownerFactionId = ownerFactionId ?? "";
     await this.setPrivate();
-    this.setFixedTimestep(({ dt }) => {
+    this.setFixedTimestep(({ dt, tick }) => {
+      if (!this.state.players.size) return;
+      this.state.simulationTick = tick;
       this.stepPlayers(dt);
       this.stepCapture();
     }, arenaTickRate);
@@ -130,10 +133,12 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
       } else if (input && state.strike?.attack) {
         player.attack = state.strike.attack;
         state.hit.clear();
+        state.strikeTurn.total = 0;
+        state.strikeTurn.net = 0;
       }
       const command = input ? { ...input, aim: state.strike?.aim ?? input.aim } : { moveX: 0, moveY: 0, aim };
       state.strike = undefined;
-      const next = stepArenaMovement({ x, y, aim, vx: state.vx, vy: state.vy }, command, dt, this.layout, !!player.attack);
+      const next = stepArenaMovement({ x, y, aim, vx: state.vx, vy: state.vy }, command, dt, this.layout);
       state.vx = next.vx;
       state.vy = next.vy;
       player.x = next.x;
@@ -144,15 +149,19 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
     // Resolve simultaneous contacts against the same tick before applying deaths.
     const damage = new Map<Player, number>();
     for (const [id, attacker] of this.state.players) {
-      if (!attacker.attack) continue;
-      const { hit } = this.controls.get(id)!;
+      if (!attacker.attack || attacker.attackTick <= windupTicks || attacker.attackTick > strikeEnd) continue;
+      const state = this.controls.get(id)!;
+      const attackerBefore = previous.get(attacker)!;
       for (const [target, oldTarget] of previous) {
-        if (target.factionId === attacker.factionId || hit.has(target.life)) continue;
-        const amount = bladeDamage(this.layout, previous.get(attacker)!, attacker, oldTarget, target);
+        if (target.factionId === attacker.factionId || state.hit.has(target.life)) continue;
+        const amount = bladeDamage(this.layout, attackerBefore, attacker, oldTarget, target, state.strikeTurn);
         if (!amount) continue;
-        hit.add(target.life);
+        state.hit.add(target.life);
         damage.set(target, (damage.get(target) ?? 0) + amount);
       }
+      const turn = angleDelta(attackerBefore.aim, attacker.aim);
+      state.strikeTurn.total += Math.abs(turn);
+      state.strikeTurn.net += turn;
     }
     for (const [target, amount] of damage) {
       target.health = Math.max(0, target.health - amount);
@@ -185,13 +194,13 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
       }
     }
 
-    const deadline = this.pendingRespawns.get(guestSessionId) ?? 0;
-    const respawnAt = deadline > this.clock.elapsedTime ? deadline : 0;
+    const pending = this.pendingRespawns.get(guestSessionId);
+    const fallen = pending && pending.respawnAt > this.clock.elapsedTime ? pending : undefined;
     this.controls.set(client.sessionId, controls());
     this.state.players.set(client.sessionId, new ArenaPlayer({
-      factionId, color, displayName, ...this.getSpawn(client.auth), aim: 0,
-      health: respawnAt ? 0 : arenaMaxHealth,
-      respawnAt, life: this.nextLife++,
+      factionId, color, displayName, life: this.nextLife++,
+      health: fallen ? 0 : arenaMaxHealth,
+      ...(fallen ?? { ...this.getSpawn(client.auth), aim: 0, respawnAt: 0 }),
     }));
     this.publishSideCounts();
   }
@@ -216,13 +225,14 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
     const guestSessionId = client.auth?.guestSessionId;
     const now = this.clock.elapsedTime;
     if (guestSessionId && player && player.respawnAt > now) {
-      const deadline = player.respawnAt;
-      this.pendingRespawns.set(guestSessionId, deadline);
+      const { x, y, aim, respawnAt } = player;
+      const fallen = { x, y, aim, respawnAt };
+      this.pendingRespawns.set(guestSessionId, fallen);
       this.clock.setTimeout(() => {
-        if (this.pendingRespawns.get(guestSessionId) === deadline) {
+        if (this.pendingRespawns.get(guestSessionId) === fallen) {
           this.pendingRespawns.delete(guestSessionId);
         }
-      }, deadline - now);
+      }, respawnAt - now);
     }
     this.controls.delete(client.sessionId);
     this.state.players.delete(client.sessionId);

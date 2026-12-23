@@ -62,22 +62,41 @@ function swordTrail() {
   return trail;
 }
 
+function facingMarker() {
+  const marker = new THREE.Group();
+  marker.position.set(12, 0.35, 0);
+  marker.rotation.x = -Math.PI / 2;
+  const triangle = new THREE.Shape([
+    new THREE.Vector2(5, 0), new THREE.Vector2(-3, 4), new THREE.Vector2(-3, -4),
+  ]);
+  const outline = new THREE.Mesh(new THREE.ShapeGeometry(triangle), new THREE.MeshBasicMaterial({ color: "#172627" }));
+  const fill = new THREE.Mesh(outline.geometry.clone(), new THREE.MeshBasicMaterial({ color: "#fff0bd" }));
+  fill.scale.setScalar(0.68);
+  fill.position.z = 0.05;
+  marker.add(outline, fill);
+  return marker;
+}
+
 export class Soldier {
   readonly root = new THREE.Group();
   readonly trail = swordTrail();
+  private readonly figure = new THREE.Group();
+  private readonly facing = facingMarker();
+  private readonly shadow = part(this.root, new THREE.CircleGeometry(10, 16), "#1a2a20", 0, 0.25, 0);
   private readonly weapon = sword();
   private readonly head = new THREE.Group();
   private readonly body: ClayBody;
   private lastFrame = 0;
-  private walkWeight = 0;
+  private readonly walkVelocity = new THREE.Vector2();
   private readonly samples: { time: number; base: THREE.Vector3; tip: THREE.Vector3 }[] = [];
   private stride = 0;
   private lastDamage = -Infinity;
 
   constructor(color: string) {
     this.body = new ClayBody(color);
-    this.root.add(this.body, this.weapon, this.head);
-    const shadow = part(this.root, new THREE.CircleGeometry(10, 16), "#1a2a20", 0, 0.25, 0);
+    this.root.add(this.figure, this.weapon, this.facing);
+    this.figure.add(this.body, this.head);
+    const shadow = this.shadow;
     shadow.rotation.x = -Math.PI / 2;
     shadow.material.transparent = true;
     shadow.material.opacity = 0.38;
@@ -96,25 +115,61 @@ export class Soldier {
   }
 
   pose(x: number, y: number, aim: number, attack: string, tick: number, now: number) {
-    const distance = Math.hypot(x - this.root.position.x, y - this.root.position.z);
+    const dx = x - this.root.position.x;
+    const dy = y - this.root.position.z;
+    const distance = Math.hypot(dx, dy);
     this.root.position.set(x, 0, y);
     this.root.rotation.y = -aim;
     const elapsed = Math.max(1, now - this.lastFrame);
     this.lastFrame = now;
-    const travel = distance < 30 ? distance : 0;
-    this.stride += travel * 0.083;
-    const weight = Math.min(1, travel / elapsed * 10);
-    this.walkWeight += (weight - this.walkWeight) * (1 - Math.exp(-elapsed / 95));
-    if (this.walkWeight < 0.01) this.walkWeight = 0;
-    const step = Math.sin(this.stride) * 0.52 * this.walkWeight;
+    const response = 1 - Math.exp(-elapsed / 85);
+    if (distance < 30 && elapsed < 150) {
+      this.walkVelocity.x += (dx / elapsed - this.walkVelocity.x) * response;
+      this.walkVelocity.y += (dy / elapsed - this.walkVelocity.y) * response;
+    } else {
+      this.walkVelocity.set(0, 0);
+    }
+    if (this.walkVelocity.lengthSq() < 0.000004) this.walkVelocity.set(0, 0);
+    const speed = this.walkVelocity.length();
+    this.stride = (this.stride + speed * elapsed * 0.083) % (2 * Math.PI);
+    const cos = Math.cos(aim), sin = Math.sin(aim);
+    const forward = this.walkVelocity.x * cos + this.walkVelocity.y * sin;
+    const sideways = this.walkVelocity.y * cos - this.walkVelocity.x * sin;
+    const stride = Math.sin(this.stride);
+    const lift = Math.cos(this.stride) * Math.min(1, speed * 9);
     const hand = swordPose(attack, tick);
     const twist = (0.45 - hand.angle) * 0.52;
     this.head.rotation.y = twist * 0.45;
     this.weapon.position.set(hand.forward, hand.height, hand.sideways);
     this.weapon.rotation.set(0, -hand.angle, hand.pitch, "YXZ");
-    this.body.pose(step, twist, this.weapon.position);
+    this.body.pose(stride * forward * 34, stride * sideways * 10, lift, twist, this.weapon.position);
     this.body.material.emissive.setHex(now - this.lastDamage < 170 ? 0xff4720 : 0);
     this.updateTrail(attack, tick, now);
+  }
+
+  fall(x: number, y: number, aim: number, elapsedMs: number) {
+    this.root.position.set(x, 0, y);
+    this.root.rotation.y = -aim;
+    this.trail.visible = false;
+    this.facing.visible = false;
+
+    // Pivot around the hips so the body settles across the server's death position.
+    const progress = THREE.MathUtils.clamp(elapsedMs / 490, 0, 1);
+    const angle = Math.PI / 2 * progress ** 1.7;
+    const settle = THREE.MathUtils.smoothstep(elapsedMs, 490, 660);
+    const lift = Math.sin(angle);
+    this.figure.rotation.z = angle;
+    this.figure.position.set(12 * lift, (6.3 - 1.9 * settle) * lift, 0);
+    this.head.position.x = 2 * settle;
+    this.head.rotation.y = 0.22 * lift;
+    this.body.pose(0, 0, 0, 0, new THREE.Vector3(0, 11, 10));
+    this.body.material.emissive.setHex(elapsedMs < 140 ? 0xff4720 : 0);
+    this.shadow.scale.x = 1 + 0.85 * lift;
+    this.shadow.position.x = -4 * lift;
+
+    const drop = THREE.MathUtils.smoothstep(elapsedMs, 0, 390);
+    this.weapon.position.set(4 - 6 * drop, 12 - 11 * drop, 9.5 + 5 * drop);
+    this.weapon.rotation.set(0, -0.45 + 0.23 * drop, -0.43 * (1 - drop), "YXZ");
   }
 
   private updateTrail(attack: string, tick: number, now: number) {
