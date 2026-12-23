@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { defineRoom, defineServer, ErrorCode, matchMaker, Room, ServerError, type Client } from "colyseus";
 import type {
   ArenaEntryResult,
@@ -11,9 +11,11 @@ import { worldMap } from "../../shared/src/world-map.ts";
 import { canAttackTerritory } from "../../shared/src/attack-eligibility.ts";
 import { selectAttackOrigin } from "../../shared/src/arena-spawn.ts";
 import { getProvinceArena } from "../../shared/src/province-arena.ts";
+import { fileURLToPath } from "node:url";
+import { InventoryStore } from "./inventory.ts";
 import { TerritoryArena } from "./territory-arena.ts";
 
-type WorldClient = Client<{ auth: { displayName: string } }>;
+type WorldClient = Client<{ auth: { displayName: string; inventoryId: string } }>;
 type ArenaReservation = Awaited<ReturnType<typeof matchMaker.reserveSeatFor>>;
 const hexColor = /^#[0-9a-f]{6}$/i;
 const invalidFlag = `Use ${flagCellCount} six-digit hex colors for the flag.`;
@@ -39,9 +41,27 @@ class WorldRoom extends Room {
   private readonly sideCounts = new Map<string, Record<string, number>>();
   private readonly arenasByTerritory = new Map<string, ReturnType<typeof matchMaker.createRoom>>();
 
+  private readonly inventory = new InventoryStore(process.env.INVENTORY_PATH ?? fileURLToPath(new URL("../inventory.sqlite", import.meta.url)));
+
+  onCreate() {
+    this.inventory.onChange = (id, inventory) => {
+      for (const client of this.clients) {
+        if (client.auth?.inventoryId === id) client.send("inventory", inventory);
+      }
+    };
+  }
+
+  onDispose() {
+    this.inventory.close();
+  }
+
   messages = {
+    moveItem: (client: WorldClient, move: unknown) =>
+      !!client.auth && this.inventory.move(client.auth.inventoryId, move),
+
     declareAndEnter: async (client: WorldClient, territoryId: unknown): Promise<ArenaEntryResult<ArenaReservation>> => {
       if (!client.auth) return { ok: false, error: "Join the world again before entering an arena." };
+      if (this.inventory.inBattle(client.auth.inventoryId)) return { ok: false, error: "Leave your current battle first." };
       const result = this.recordChallenge(client, territoryId);
       if (!result.ok) return result;
       return this.enterArena(client, result.challenge.territoryId, result.challenge.challengerFactionId);
@@ -121,6 +141,7 @@ class WorldRoom extends Room {
 
   private async enterArena(client: WorldClient, territoryId: string, factionId: unknown): Promise<ArenaEntryResult<ArenaReservation>> {
     if (!client.auth) return { ok: false, error: "Join the world again before entering an arena." };
+    if (this.inventory.inBattle(client.auth.inventoryId)) return { ok: false, error: "Leave your current battle first." };
     const faction = [...this.factionsByFounder.values()].find(({ id }) => id === factionId);
     if (!faction) return { ok: false, error: "Choose a valid faction." };
     const entryError = this.getArenaEntryError(territoryId, faction.id);
@@ -134,6 +155,7 @@ class WorldRoom extends Room {
       }).then((listing) => {
         const room = matchMaker.getLocalRoomById(listing.roomId);
         if (!(room instanceof TerritoryArena)) throw new Error("Territory arena must be local.");
+        room.inventory = this.inventory;
         room.onTerritoryCaptured = (factionId, formerOwnerStillPresent) => {
           this.applyCapture(territoryId, factionId, formerOwnerStillPresent);
         };
@@ -162,7 +184,7 @@ class WorldRoom extends Room {
 
     try {
       const reservation = await matchMaker.reserveSeatFor(await arena, {}, {
-        guestSessionId: client.sessionId,
+        guestSessionId: client.auth.inventoryId,
         displayName: client.auth.displayName,
         factionId: faction.id,
         color: faction.color,
@@ -216,9 +238,14 @@ class WorldRoom extends Room {
     };
   }
 
-  onAuth(_client: WorldClient, options: { username?: unknown }) {
+  onAuth(_client: WorldClient, options: { username?: unknown; inventoryKey?: unknown }) {
+    const key = options.inventoryKey;
+    if (key !== undefined && (typeof key !== "string" || !/^[a-f0-9-]{36}$/.test(key))) {
+      throw new ServerError(ErrorCode.AUTH_FAILED, "Invalid inventory key.");
+    }
+    const inventoryId = createHash("sha256").update(key ?? randomUUID()).digest("hex");
     if (options.username === undefined) {
-      return { displayName: `Guest ${this.nextGuestNumber++}` };
+      return { inventoryId, displayName: `Guest ${this.nextGuestNumber++}` };
     }
 
     const displayName = typeof options.username === "string" ? options.username.trim().normalize("NFC") : "";
@@ -229,11 +256,12 @@ class WorldRoom extends Room {
     if (!/^[\p{L}\p{N}][\p{L}\p{M}\p{N}_ -]*$/u.test(displayName)) {
       throw new ServerError(ErrorCode.AUTH_FAILED, "Start with a letter or number and use only letters, numbers, spaces, hyphens, or underscores.");
     }
-    return { displayName };
+    return { displayName, inventoryId };
   }
 
   onJoin(client: WorldClient) {
     if (!client.auth) throw new Error("Missing world display name.");
+    client.send("inventory", this.inventory.read(client.auth.inventoryId));
     client.send("displayName", client.auth.displayName);
     client.send("factions", [...this.factionsByFounder.values()]);
     client.send("territoryActivity", this.getTerritoryActivity());

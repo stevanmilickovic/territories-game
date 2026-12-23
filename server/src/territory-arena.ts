@@ -6,6 +6,9 @@ import {
 import { ArenaPlayer, ArenaState, MovementInput } from "../../shared/src/arena-schema.ts";
 import { getProvinceArena, type ProvinceArena } from "../../shared/src/province-arena.ts";
 import { bladeContact, validInput } from "./melee.ts";
+import { emptyLoadout, inHand, isItem, safeExit, validMove } from "../../shared/src/gear.ts";
+import type { InventoryStore } from "./inventory.ts";
+import { BattleLoot } from "./loot.ts";
 import { pickAttackSpawn } from "../../shared/src/arena-spawn.ts";
 
 type ArenaMember = { guestSessionId: string; displayName: string; factionId: string; color: string };
@@ -33,6 +36,8 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
     sanitize: { moveX: [-1, 1], moveY: [-1, 1] },
   });
   patchRate = 1000 / arenaTickRate;
+  inventory?: InventoryStore;
+  private readonly loot = new BattleLoot();
   private readonly controls = new Map<string, ReturnType<typeof controls>>();
   private readonly edgeSpawns = new Map<string, ArenaPoint>();
   private layout!: ProvinceArena;
@@ -46,6 +51,30 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
   onTerritoryCaptured?: (factionId: string, formerOwnerStillPresent: boolean) => void;
 
   messages = {
+    gear: (client: ArenaClient, payload: unknown) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player?.health || player.attack || player.cover !== -1 || this.controls.get(client.sessionId)?.strike
+        || !payload || typeof payload !== "object" || !("life" in payload) || payload.life !== player.life) return;
+      if ("pickup" in payload && typeof payload.pickup === "string") {
+        this.loot.pickup(this.state, this.layout, player, payload.pickup, this.clock.elapsedTime);
+      } else if (validMove(payload, player.gear.length)) {
+        const { from, to } = payload;
+        if (!player.gear[from] || !("expected" in payload) || payload.expected !== player.gear.join(",")) return;
+        if (to === -1) this.loot.drop(this.state, this.layout, player, from);
+        else {
+          const item = player.gear[from];
+          player.gear[from] = player.gear[to];
+          player.gear[to] = item;
+        }
+      }
+    },
+    exit: (client: ArenaClient, abandon: unknown) => {
+      const player = this.state.players.get(client.sessionId);
+      if (!player) return true;
+      if (player.gear.some(Boolean) && abandon !== true && !safeExit(this.layout, player, this.state.ownerFactionId)) return false;
+      this.removePlayer(client);
+      return true;
+    },
     control: (client: ArenaClient, input: unknown) => {
       const player = this.state.players.get(client.sessionId);
       const state = this.controls.get(client.sessionId);
@@ -56,7 +85,8 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
       state.expires = this.clock.elapsedTime + 300;
       // Only the original press can hold a strike. Releasing commits it even between ticks.
       if (!input.holding) state.holding = false;
-      if (input.attack && !player.attack && !state.strike) {
+      const equipped = inHand(player.gear, input.hand ?? 0);
+      if (input.attack && equipped?.category === "weapon" && (equipped.swings || input.attack === "jab") && !player.attack && !state.strike) {
         state.strike = input;
         state.holding = !!input.holding;
       }
@@ -77,6 +107,7 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
       this.state.simulationTick = tick;
       this.stepPlayers(dt);
       this.stepCapture();
+      this.loot.update(this.state, this.clock.elapsedTime);
     }, arenaTickRate);
   }
 
@@ -112,6 +143,7 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
     this.edgeSpawns.delete(state.ownerFactionId);
     this.edgeSpawns.delete(holdingFactionId);
     state.ownerFactionId = holdingFactionId;
+    this.loot.refresh(state, this.layout);
     state.captureFactionId = "";
     state.captureTicks = 0;
   }
@@ -127,6 +159,7 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
           Object.assign(player, this.getSpawn(member), {
             aim: 0, vx: 0, vy: 0, health: arenaMaxHealth, respawnAt: 0, life: this.nextLife++,
           });
+          player.gear[0] = "spear";
           this.controls.set(id, controls());
         }
         continue;
@@ -144,13 +177,18 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
         }
       } else if (input && state.strike?.attack) {
         player.attack = state.strike.attack;
+        player.attackHand = state.strike.hand ?? 0;
         state.hit.clear();
         state.strikeTurn.total = 0;
         state.strikeTurn.net = 0;
       }
       if (input) player.aim = state.strike?.aim ?? input.aim;
       state.strike = undefined;
-      const axes = movement?.life === player.life ? movement : { moveX: 0, moveY: 0 };
+      const hand = input?.hand ?? 0;
+      player.cover = !player.attack && input?.covering && inHand(player.gear, hand)?.category === "shield" ? hand : -1;
+      const axes = movement?.life === player.life
+        ? { moveX: movement.moveX, moveY: movement.moveY, covering: player.cover !== -1 }
+        : { moveX: 0, moveY: 0 };
       Object.assign(player, stepArenaMovement(player, axes, dt, this.layout));
     }
 
@@ -159,14 +197,21 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
     for (const [id, attacker] of this.state.players) {
       if (!attacker.attack || attacker.attackTick <= windupTicks || attacker.attackTick > strikeEnd) continue;
       const state = this.controls.get(id)!;
+      const equipped = inHand(attacker.gear, attacker.attackHand === 1 ? 1 : 0);
+      if (equipped?.category !== "weapon") continue;
       const attackerBefore = previous.get(attacker)!;
       for (const [target, oldTarget] of previous) {
         if (target.factionId === attacker.factionId || state.hit.has(target.life)) continue;
         const contact = bladeContact(this.layout, attackerBefore, attacker, oldTarget, target, state.strikeTurn);
         if (!contact) continue;
         state.hit.add(target.life);
+        if (target.cover !== -1) {
+          const incoming = Math.atan2(attacker.y - target.y, attacker.x - target.x);
+          if (Math.abs(angleDelta(target.aim, incoming)) <= Math.PI / 3) continue;
+        }
         const pendingDamage = damage.get(target) ?? 0;
-        const appliedDamage = Math.min(contact.damage, target.health - pendingDamage);
+        const amount = Math.round(contact.damage * equipped.damage);
+        const appliedDamage = Math.min(amount, target.health - pendingDamage);
         damage.set(target, pendingDamage + appliedDamage);
         const hit: ArenaHit = {
           ...contact, damage: appliedDamage, attackerId: id, simulationTick: this.state.simulationTick,
@@ -180,6 +225,8 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
     for (const [target, amount] of damage) {
       target.health = Math.max(0, target.health - amount);
       if (!target.health) {
+        this.loot.dropAll(this.state, this.layout, target);
+        target.cover = -1;
         target.attack = "";
         target.attackTick = 0;
         target.respawnAt = now + arenaRespawnDelayMs;
@@ -210,12 +257,18 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
 
     const pending = this.pendingRespawns.get(guestSessionId);
     const fallen = pending && pending.respawnAt > this.clock.elapsedTime ? pending : undefined;
-    this.controls.set(client.sessionId, controls());
-    this.state.players.set(client.sessionId, new ArenaPlayer({
+    const player = new ArenaPlayer({
       factionId, color, displayName, life: this.nextLife++,
       health: fallen ? 0 : arenaMaxHealth,
       ...(fallen ?? { ...this.getSpawn(client.auth), aim: 0, respawnAt: 0 }),
-    }));
+    });
+    const gear = this.inventory ? this.inventory.enter(guestSessionId, client.sessionId, !!fallen) : emptyLoadout();
+    if (!gear) throw new ServerError(ErrorCode.APPLICATION_ERROR, "Your inventory is already in battle.");
+    if (!fallen && !gear.some(Boolean)) gear[0] = "spear";
+    player.gear.push(...gear);
+    this.controls.set(client.sessionId, controls());
+    this.state.players.set(client.sessionId, player);
+    this.loot.refresh(this.state, this.layout);
     this.publishSideCounts();
   }
 
@@ -235,10 +288,19 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
   }
 
   onLeave(client: ArenaClient) {
+    this.removePlayer(client);
+  }
+
+  private removePlayer(client: ArenaClient) {
     const player = this.state.players.get(client.sessionId);
     const guestSessionId = client.auth?.guestSessionId;
     const now = this.clock.elapsedTime;
-    if (guestSessionId && player && player.respawnAt > now) {
+    if (!player || !guestSessionId) return;
+    if (!player.health || !safeExit(this.layout, player, this.state.ownerFactionId)) {
+      this.loot.dropAll(this.state, this.layout, player);
+    }
+    this.inventory?.leave(guestSessionId, client.sessionId, [...player.gear].map(item => isItem(item) ? item : ""));
+    if (player.respawnAt > now) {
       const { x, y, aim, respawnAt } = player;
       const fallen = { x, y, aim, respawnAt };
       this.pendingRespawns.set(guestSessionId, fallen);
@@ -250,7 +312,7 @@ export class TerritoryArena extends Room<{ client: ArenaClient; state: ArenaStat
     }
     this.controls.delete(client.sessionId);
     this.state.players.delete(client.sessionId);
-    if (!player) return;
+    this.loot.refresh(this.state, this.layout);
     if (this.state.players.size === 0) {
       this.edgeSpawns.clear();
       this.state.captureFactionId = "";

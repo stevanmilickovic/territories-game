@@ -24,7 +24,7 @@ export class ArenaPlayback {
   }
 }
 
-export type ArenaFrame = Pose & { simulationTick: number; attack: string; attackTick: number };
+export type ArenaFrame = Pose & { simulationTick: number; attack: string; attackTick: number; attackHand?: number; cover?: number };
 
 export function sampleArenaFrame(frames: readonly ArenaFrame[], tick: number): ArenaFrame {
   let index = frames.length - 1;
@@ -39,6 +39,8 @@ export function sampleArenaFrame(frames: readonly ArenaFrame[], tick: number): A
     aim: from.aim + angleDelta(from.aim, to.aim) * blend,
     simulationTick: tick,
     attack: from.attack,
+    attackHand: from.attackHand,
+    cover: from.cover,
     attackTick: from.attack === to.attack
       ? from.attackTick + (to.attackTick - from.attackTick) * blend
       : from.attackTick,

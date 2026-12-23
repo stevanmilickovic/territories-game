@@ -9,6 +9,7 @@ const limbRadius = 2.95;
 export class ClayBody extends MarchingCubes {
   private readonly lastStride = new THREE.Vector3(NaN, NaN, NaN);
   private lastTwist = NaN;
+  private readonly lastLeft = new THREE.Vector3();
   private readonly lastHand = new THREE.Vector3();
   declare material: THREE.MeshStandardMaterial;
 
@@ -19,12 +20,15 @@ export class ClayBody extends MarchingCubes {
     this.position.copy(center);
   }
 
-  pose(forward: number, sideways: number, lift: number, twist: number, hand: THREE.Vector3) {
+  pose(forward: number, sideways: number, lift: number, twist: number, hand: THREE.Vector3, leftHand?: THREE.Vector3) {
+    const freeHand = leftHand ?? new THREE.Vector3(forward * 0.65, 11 + Math.abs(forward) * 0.16, -9.6)
+      .applyAxisAngle(new THREE.Vector3(0, 1, 0), twist);
     if (this.lastStride.x === forward && this.lastStride.y === sideways && this.lastStride.z === lift
-      && this.lastTwist === twist && this.lastHand.equals(hand)) return;
+      && this.lastTwist === twist && this.lastHand.equals(hand) && this.lastLeft.equals(freeHand)) return;
     this.lastStride.set(forward, sideways, lift);
     this.lastTwist = twist;
     this.lastHand.copy(hand);
+    this.lastLeft.copy(freeHand);
     this.field.fill(-10);
     this.capsule(new THREE.Vector3(0, 12, 0), new THREE.Vector3(0, 19, 0), 3.8);
     for (const side of [-1, 1]) {
@@ -36,8 +40,6 @@ export class ClayBody extends MarchingCubes {
     const left = new THREE.Vector3(-shoulder.x, 20, -shoulder.z);
     const right = new THREE.Vector3(shoulder.x, 20, shoulder.z);
     this.capsule(left, right, limbRadius);
-    const freeHand = new THREE.Vector3(forward * 0.65, 11 + Math.abs(forward) * 0.16, -9.6);
-    freeHand.applyAxisAngle(new THREE.Vector3(0, 1, 0), twist);
     this.capsule(left, freeHand, limbRadius);
     this.capsule(right, hand, limbRadius);
     this.update();

@@ -6,9 +6,12 @@ import { arenaClearDistance, type ProvinceArena } from "../../shared/src/provinc
 
 export function validInput(value: unknown): value is ArenaInput {
   if (!value || typeof value !== "object") return false;
-  const { aim, sequence, life, attack, holding } = value as ArenaInput;
+  const { aim, sequence, life, attack, holding, hand, covering } = value as ArenaInput;
   return Number.isSafeInteger(sequence) && sequence > 0 && Number.isSafeInteger(life)
     && Number.isFinite(aim) && Math.abs(aim) <= Math.PI
+    && (hand === undefined || hand === 0 || hand === 1)
+    && (covering === undefined || typeof covering === "boolean")
+    && !(covering && attack)
     && (holding === undefined || typeof holding === "boolean")
     && (attack === undefined || attack === "left" || attack === "right" || attack === "jab");
 }
@@ -17,11 +20,11 @@ function between(a: number, b: number, t: number) {
   return a + (b - a) * t;
 }
 
-function edge(previous: Pose, player: Pose & { attack: string; attackTick: number }, t: number,
+function edge(previous: Pose, player: Pose & { attack: string; attackTick: number; attackHand?: number }, t: number,
   aim = previous.aim + angleDelta(previous.aim, player.aim) * t) {
   const x = between(previous.x, player.x, t);
   const y = between(previous.y, player.y, t);
-  const hand = swordPose(player.attack, player.attackTick - 1 + t);
+  const hand = swordPose(player.attack, player.attackTick - 1 + t, player.attackHand);
   return {
     x, y,
     gripX: x + Math.cos(aim) * hand.forward - Math.sin(aim) * hand.sideways,
@@ -39,7 +42,7 @@ function turningMultiplier(degrees: number, turningWithBlade: boolean) {
 }
 
 export function bladeContact(layout: ProvinceArena, previous: Pose,
-  player: Pose & { attack: string; attackTick: number }, oldTarget: Pose, target: Pose,
+  player: Pose & { attack: string; attackTick: number; attackHand?: number }, oldTarget: Pose, target: Pose,
   strikeTurn = { total: 0, net: 0 }) {
   if (!player.attack || player.attackTick <= windupTicks || player.attackTick > strikeEnd) return;
   if (Math.hypot(player.x - target.x, player.y - target.y) > 64) return;

@@ -108,6 +108,7 @@ it("rejects invalid input, stale lives and replayed clicks, hits each enemy once
     return { client, player };
   }
   const { client, player } = join("one", "red", 0);
+  player.gear[0] = "sword";
   const ally = join("two", "red", 30).player;
   const enemy = join("three", "blue", 30).player;
   const command = { sequence: 1, life: player.life, aim: 0, attack: "jab" };
@@ -143,6 +144,7 @@ it.each(["release", "tap", "timeout"])("respects the wind-up on %s", mode => {
   } as Parameters<TerritoryArena["onJoin"]>[0];
   room.onJoin(client);
   const player = room.state.players.get(client.sessionId)!;
+  player.gear[0] = "sword";
   const press = { life: player.life, sequence: 1, attack: "left", holding: true, aim: 0 };
   expect(validInput({ ...press, holding: "true" })).toBe(false);
   room.messages.control(client, press);
@@ -186,6 +188,7 @@ it("applies the latest aim on the next tick throughout the attack", () => {
   } as Parameters<TerritoryArena["onJoin"]>[0];
   room.onJoin(client);
   const player = room.state.players.get(client.sessionId)!;
+  player.gear[0] = "sword";
   let sequence = 0;
   function step(aim: number, attack?: "left") {
     room.messages.control(client, { life: player.life, sequence: ++sequence, aim, attack });

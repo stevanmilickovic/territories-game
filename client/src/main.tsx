@@ -12,6 +12,8 @@ import { factionMapLabels } from "./faction-map-labels";
 import { ColorPicker } from "./ColorPicker";
 import { FactionFlag } from "./FactionFlag";
 import { FlagEditor } from "./FlagEditor";
+import { InventoryPanel } from "./InventoryPanel";
+import type { Inventory } from "../../shared/src/gear";
 import { ArenaMinimap } from "./ArenaMinimap";
 import "./world.css";
 
@@ -25,7 +27,8 @@ const provinceLabels = worldMap.territories.map(({ id, name, labelAnchor, labelF
 type Province = (typeof worldMap.territories)[number];
 
 function App() {
-  const [joinRequest, setJoinRequest] = useState<{ username?: string } | null>(null);
+  const [inventory, setInventory] = useState<Inventory>();
+  const [joinRequest, setJoinRequest] = useState<{ username?: string; inventoryKey: string } | null>(null);
   const [joinError, setJoinError] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [room, setRoom] = useState<Room | null>(null);
@@ -57,6 +60,7 @@ function App() {
     void connection.then(
       (room) => {
         if (!active) return;
+        room.onMessage("inventory", (next: Inventory) => { if (active) setInventory(next); });
         room.onMessage("displayName", (displayName: string) => {
           if (!active) return;
           setDisplayName(displayName);
@@ -71,6 +75,7 @@ function App() {
         });
         room.onLeave(() => {
           if (!active) return;
+          setInventory(undefined);
           setRoom(null);
           setArena(null);
           setFactions([]);
@@ -170,7 +175,13 @@ function App() {
   function joinWorld(username?: string) {
     if (joinRequest) return;
     setJoinError("");
-    setJoinRequest(username === undefined ? {} : { username });
+    try {
+      const inventoryKey = localStorage.getItem("territories.inventory") ?? crypto.randomUUID();
+      localStorage.setItem("territories.inventory", inventoryKey);
+      setJoinRequest({ username, inventoryKey });
+    } catch {
+      setJoinError("Enable site storage to save and access your inventory.");
+    }
   }
 
   function joinWithUsername(event: FormEvent<HTMLFormElement>) {
@@ -280,6 +291,23 @@ function App() {
     );
   }
 
+  async function exitBattle() {
+    if (!arena || isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      const safe = await arena.room.request("exit", false);
+      if (!safe) {
+        if (!window.confirm("Leaving here drops all your gear. Leave anyway?")) return;
+        await arena.room.request("exit", true);
+      }
+      setArena(null);
+    } catch {
+      setProvinceError("Could not confirm your exit. Try again.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
   if (arena) {
     return (
       <main className="world-screen">
@@ -295,9 +323,11 @@ function App() {
           <div className="battle-menu">
             <details>
               <summary>Controls</summary>
-              <p>Move with WASD. Aim with the mouse. Turn right and click to cut left, or turn left and click to cut right. Click with an empty ring to jab. A gold arrow shows your swing. Hold left click to wind up, then release to strike. Turn with your swing for a harder hit.</p>
+              <p>WASD to move, mouse to aim. Left click uses your right hand. Right click uses your left. Hold and release to strike. Hold a shield to block frontal hits at half speed. Spears jab only. With a sword, turn against the desired swing until the arrow turns gold.</p>
+              <p>Click nearby gear or press E to pick up. Q swaps weapons. Click a held item to drop it. Exit at the edge or your flag to keep gear.</p>
             </details>
-            <button type="button" onClick={() => setArena(null)}>Return to world map</button>
+            <button type="button" disabled={isSubmitting} onClick={() => void exitBattle()}>Return to world map</button>
+            {provinceError && <p role="alert">{provinceError}</p>}
           </div>
         </section>
       </main>
@@ -484,6 +514,7 @@ function App() {
             </section>
           )}
         <div className="world-side world-side-right">
+          {inventory && <InventoryPanel inventory={inventory} room={room} />}
           <button className="faction-toggle" type="button" aria-expanded={factionOpen} aria-controls="faction-panel"
             onClick={() => setFactionOpen(open => !open)}>Faction</button>
           <section id="faction-panel" className="world-overlay" aria-labelledby="faction-heading" hidden={!factionOpen}>

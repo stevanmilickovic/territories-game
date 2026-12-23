@@ -3,8 +3,21 @@ import { Mesh, Raycaster, Vector3 } from "three";
 import { getProvinceArena, containsArenaPoint } from "../../shared/src/province-arena";
 import { worldMap } from "../../shared/src/world-map";
 import { provinceFloor } from "./Battlefield";
+import { gearMesh, disposeMeshes } from "./Soldier";
 import { ClayBody } from "./ClayBody";
 import { SwordInput } from "./sword-input";
+
+it("paints the equipped shield with the current battle flag", () => {
+  const flag = Array<string>(81).fill("#123456");
+  flag[0] = "#ffcc00";
+  const shield = gearMesh("shield", { id: "red", name: "Rose", color: "#ff0000", flag });
+  const face = shield.children.find(mesh => mesh instanceof Mesh && mesh.material.map);
+  expect(face).toBeInstanceOf(Mesh);
+  if (face instanceof Mesh) {
+    expect([...face.material.map.image.data.slice(0, 8)]).toEqual([255, 204, 0, 255, 18, 52, 86, 255]);
+  }
+  disposeMeshes(shield);
+});
 
 it("keeps the sword grip in model coordinates when shaping the arms", () => {
   const body = new ClayBody("#123456");

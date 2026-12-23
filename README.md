@@ -9,6 +9,20 @@ Territories Game is a planned browser multiplayer game where players form factio
 3. **Fight for control.** Each territory has one shared arena with a single central capture point. Anyone can join the defending faction at any time, even without an active contest. Defenders spawn near the center. Each attacking faction gets a virtual spawn point at the edge of the arena. Players can join a side while the fight is underway. Capturing the central point transfers ownership, and fighting can continue as long as factions want to contest the territory.
 4. **Revisit the world map.** At a set time each day, the game saves a snapshot of territory ownership. Any player can open the history book and view the map from a previous day.
 
+## Equipment and extraction
+
+Open **Inventory** on the map to move individual items between 20 stash slots and four character slots. Drag onto another item to swap them. Drag outside the grid and confirm to discard permanently. A loadout has four slots, two hands and room for up to three pieces of clothing or armor once those items exist. Every current item uses one hand. An empty loadout or a respawn gives you a short spear. It can only jab and deals 35% more damage than an equivalent sword jab.
+
+An attacker entering a province starts a battle. Eight swords and eight shields appear across the province. Picked supplies return after 30 seconds while the battle is active. A shield displays the flag of the side you joined. Crafting is planned for later.
+
+- Hover over a ground item to highlight it. Click it within reach or press **E** to pick it up. Drag a carried item outside the battle bar to drop it on the ground.
+- Left click uses the right hand and right click uses the left. The first two slots assign those hands directly. Handheld items in later slots use a free hand. **Q** swaps two held items. The slot labels show the mouse bindings.
+- Hold a weapon button to wind up and release to strike. Holding a shield button blocks hits from the front within a 120° arc and halves movement speed. Release it before attacking.
+- Use **Return to world map** when **Safe exit** appears. You must be inside your side’s capture circle or within 40 units of the boundary. Winning leaves you in battle. Leaving elsewhere forfeits carried items. Death drops all gear.
+- A safe exit places each item in a free stash slot. If the stash is full, remaining items stay equipped. Entering a battle removes the selected items from storage until you extract.
+
+The server saves gear in `server/inventory.sqlite` by default. Set `INVENTORY_PATH` to choose another database file. The browser keeps a private access key in local storage for this site. All names and guest sessions on that browser profile share one stash. Clearing site data loses access. In-progress battles are held in memory, so a server crash can lose equipment in play.
+
 ## Open design questions
 
 - How does capture progress work if several factions are present at the center?

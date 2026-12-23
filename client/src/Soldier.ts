@@ -1,4 +1,7 @@
 import * as THREE from "three";
+import type { Faction } from "../../shared/src/factions";
+import { type Item, handSlots, isItem } from "../../shared/src/gear";
+import { flagTexture } from "./flagTexture";
 import { ClayBody } from "./ClayBody";
 import { bladeStart, bladeTip, strikeEnd, swordPose, windupTicks } from "../../shared/src/arena";
 
@@ -45,6 +48,22 @@ function sword() {
   return grip;
 }
 
+export function gearMesh(item: Item, faction?: Faction) {
+  if (item === "sword") return sword();
+  const group = new THREE.Group();
+  if (item === "spear") {
+    part(group, new THREE.CylinderGeometry(0.8, 0.9, 31, 8), "#73482b", 3, 0, 0).rotation.z = Math.PI / 2;
+    part(group, new THREE.CylinderGeometry(1.1, 1.1, 3, 8), "#d8aa54", 17, 0, 0).rotation.z = Math.PI / 2;
+    part(group, new THREE.ConeGeometry(2, 6, 5), "#e7f1f6", bladeTip - 3, 0, 0).rotation.z = -Math.PI / 2;
+  } else {
+    part(group, new THREE.BoxGeometry(15, 18, 2), "#c99d4d", 0, 0, 0);
+    const face = part(group, new THREE.PlaneGeometry(13, 16), faction ? "#ffffff" : "#79442d", 0, 0, 1.1);
+    if (faction) face.material.map = flagTexture(faction);
+    else part(group, new THREE.SphereGeometry(3, 8, 6), "#f7d17d", 0, 0, 1.2);
+  }
+  return group;
+}
+
 // Keep the ribbon in world space so turning and walking leave a curved wake.
 function swordTrail() {
   const geometry = new THREE.PlaneGeometry(1, 1, 1, 6);
@@ -83,7 +102,10 @@ export class Soldier {
   private readonly figure = new THREE.Group();
   private readonly facing = facingMarker();
   private readonly shadow = part(this.root, new THREE.CircleGeometry(10, 16), "#1a2a20", 0, 0.25, 0);
-  private readonly weapon = sword();
+  private readonly hands = [new THREE.Group(), new THREE.Group()];
+  private readonly raised = [0, 0];
+  private equipped = "";
+  private faction?: Faction;
   private readonly head = new THREE.Group();
   private readonly body: ClayBody;
   private lastFrame = 0;
@@ -94,7 +116,7 @@ export class Soldier {
 
   constructor(color: string) {
     this.body = new ClayBody(color);
-    this.root.add(this.figure, this.weapon, this.facing);
+    this.root.add(this.figure, ...this.hands, this.facing);
     this.figure.add(this.body, this.head);
     const shadow = this.shadow;
     shadow.rotation.x = -Math.PI / 2;
@@ -110,11 +132,26 @@ export class Soldier {
     }
   }
 
+  equip(gear: string[], faction?: Faction) {
+    const key = gear.join(",");
+    if (key === this.equipped && faction === this.faction) return;
+    this.equipped = key;
+    this.faction = faction;
+    const indices = handSlots(gear);
+    this.hands.forEach((slot, index) => {
+      for (const mesh of [...slot.children]) disposeMeshes(mesh);
+      const item = gear[indices[index]];
+      slot.userData.item = item;
+      this.raised[index] = 0;
+      if (isItem(item)) slot.add(gearMesh(item, faction));
+    });
+  }
+
   hurt(now: number) {
     this.lastDamage = now;
   }
 
-  pose(x: number, y: number, aim: number, attack: string, tick: number, now: number) {
+  pose(x: number, y: number, aim: number, attack: string, tick: number, now: number, attackHand = 0, cover = -1) {
     const dx = x - this.root.position.x;
     const dy = y - this.root.position.z;
     const distance = Math.hypot(dx, dy);
@@ -137,14 +174,28 @@ export class Soldier {
     const sideways = this.walkVelocity.y * cos - this.walkVelocity.x * sin;
     const stride = Math.sin(this.stride);
     const lift = Math.cos(this.stride) * Math.min(1, speed * 9);
-    const hand = swordPose(attack, tick);
-    const twist = (0.45 - hand.angle) * 0.52;
+    const hand = swordPose(attack, tick, attackHand);
+    const twist = ((attackHand === 1 ? -0.45 : 0.45) - hand.angle) * 0.52;
     this.head.rotation.y = twist * 0.45;
-    this.weapon.position.set(hand.forward, hand.height, hand.sideways);
-    this.weapon.rotation.set(0, -hand.angle, hand.pitch, "YXZ");
-    this.body.pose(stride * forward * 34, stride * sideways * 10, lift, twist, this.weapon.position);
+    this.hands.forEach((slot, index) => {
+      const side = index === 0 ? 1 : -1;
+      const pose = index === attackHand ? hand : swordPose("", 0, index);
+      if (slot.userData.item === "shield") {
+        const target = cover === index ? 1 : 0;
+        this.raised[index] += (target - this.raised[index]) * (1 - Math.exp(-elapsed / 55));
+        const raised = this.raised[index];
+        slot.position.set(3 + 9 * raised, 12 + 5 * raised, side * (10 - 9 * raised));
+        slot.rotation.set(-0.78 + 0.48 * raised, Math.PI / 2 - side * 0.9 * (1 - raised), 0, "YXZ");
+      } else {
+        slot.position.set(pose.forward, pose.height, pose.sideways);
+        slot.rotation.set(0, -pose.angle, pose.pitch, "YXZ");
+      }
+    });
+    const left = this.hands[1];
+    this.body.pose(stride * forward * 34, stride * sideways * 10, lift, twist, this.hands[0].position,
+      left.children.length ? left.position : undefined);
     this.body.material.emissive.setHex(now - this.lastDamage < 170 ? 0xff4720 : 0);
-    this.updateTrail(attack, tick, now);
+    this.updateTrail(attack, tick, now, this.hands[attackHand]);
   }
 
   fall(x: number, y: number, aim: number, elapsedMs: number) {
@@ -167,17 +218,14 @@ export class Soldier {
     this.shadow.scale.x = 1 + 0.85 * lift;
     this.shadow.position.x = -4 * lift;
 
-    const drop = THREE.MathUtils.smoothstep(elapsedMs, 0, 390);
-    this.weapon.position.set(4 - 6 * drop, 12 - 11 * drop, 9.5 + 5 * drop);
-    this.weapon.rotation.set(0, -0.45 + 0.23 * drop, -0.43 * (1 - drop), "YXZ");
   }
 
-  private updateTrail(attack: string, tick: number, now: number) {
+  private updateTrail(attack: string, tick: number, now: number, weapon: THREE.Group) {
     const samples = this.samples;
     while (samples.length && now - samples[samples.length - 1].time > 145) samples.pop();
     if (attack && tick > windupTicks && tick <= strikeEnd) {
-      this.weapon.updateWorldMatrix(true, false);
-      const at = (d: number, side = 0) => new THREE.Vector3(d, 0, side).applyMatrix4(this.weapon.matrixWorld);
+      weapon.updateWorldMatrix(true, false);
+      const at = (d: number, side = 0) => new THREE.Vector3(d, 0, side).applyMatrix4(weapon.matrixWorld);
       // A thrust travels along its own axis, so trace across the point to give the wake width.
       const jab = attack === "jab";
       const base = jab ? at(bladeTip - 2, -1.5) : at(bladeStart);

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { arenaCaptureRadius } from "../../shared/src/arena";
-import { factionFlag, type Faction } from "../../shared/src/factions";
+import { flagTexture } from "./flagTexture";
+import type { Faction } from "../../shared/src/factions";
 import { containsArenaPoint, type ProvinceArena } from "../../shared/src/province-arena";
 import { seededRandom } from "../../shared/src/seeded-random";
 import { disposeMeshes, part } from "./Soldier";
@@ -119,19 +120,8 @@ export function battlefield(parent: HTMLDivElement, layout: ProvinceArena) {
   function setOwner(owner?: Faction) {
     if (banner.material.map && previousOwner === owner) return;
     previousOwner = owner;
-    const cells = factionFlag(owner);
-    const size = Math.sqrt(cells.length);
-    const data = new Uint8Array(cells.length * 4);
-    cells.forEach((cell, index) => {
-      const color = parseInt(cell.slice(1), 16);
-      data.set([color >> 16, color >> 8, color, 255], index * 4);
-    });
-    const texture = new THREE.DataTexture(data, size, size);
-    texture.flipY = true;
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.needsUpdate = true;
     banner.material.map?.dispose();
-    banner.material.map = texture;
+    banner.material.map = flagTexture(owner);
     banner.material.needsUpdate = true;
   }
 

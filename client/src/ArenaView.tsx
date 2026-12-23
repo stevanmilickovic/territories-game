@@ -11,16 +11,24 @@ import { battlefield } from "./Battlefield";
 import { Soldier, disposeMeshes } from "./Soldier";
 import { ArenaPlayback, sampleArenaFrame, type ArenaFrame } from "./ArenaPlayback";
 import { ArenaHitEffects } from "./ArenaHitEffects";
+import { GearSlots } from "./GearSlots";
+import { emptyLoadout, equipment, handSlots, inHand, isItem, safeExit, type Hand, type Slot } from "../../shared/src/gear";
+import { GroundGear } from "./GroundGear";
 import { SwordInput } from "./sword-input";
 
 type BattleRoom = Room<unknown, ArenaState>;
 
 
-function readHud(room: BattleRoom) {
+function readHud(room: BattleRoom, provinceId: string) {
   const { players, captureFactionId, captureTicks, captureContested, ownerFactionId } = room.state;
   const player = players.get(room.sessionId);
   return {
     captureFactionId, captureTicks, captureContested, ownerFactionId,
+    gear: player?.gear.join(",") ?? "",
+    attacking: !!player?.attack,
+    covering: (player?.cover ?? -1) !== -1,
+    life: player?.life,
+    safe: !!player?.health && safeExit(getProvinceArena(provinceId), player, ownerFactionId),
     health: player?.health ?? arenaMaxHealth,
     seconds: player?.respawnAt ? Math.ceil((player.respawnAt - room.clock.serverNow()) / 1000) : 0,
   };
@@ -32,9 +40,10 @@ export default function ArenaView({ room, factions, provinceId }: {
   provinceId: string;
 }) {
   const host = useRef<HTMLDivElement>(null);
+  const hint = useRef<HTMLSpanElement>(null);
   const cursorRef = useRef<SVGSVGElement>(null);
   const currentFactions = useRef(factions);
-  const [hud, setHud] = useState(() => readHud(room));
+  const [hud, setHud] = useState(() => readHud(room, provinceId));
   const [failed, setFailed] = useState(false);
   const owner = factions.find(f => f.id === hud.ownerFactionId);
   const capturing = factions.find(f => f.id === hud.captureFactionId);
@@ -53,6 +62,7 @@ export default function ArenaView({ room, factions, provinceId }: {
       return;
     }
     const { renderer, scene, camera, canvas, setOwner, banner } = field;
+    const groundGear = new GroundGear(scene, hint.current!, layout);
     const hitEffects = new ArenaHitEffects(scene, parent, room.sessionId);
     const stopHits = room.onMessage<ArenaHit>("arenaHit", hit => hitEffects.queue(hit));
     type Model = {
@@ -87,7 +97,7 @@ export default function ArenaView({ room, factions, provinceId }: {
     let motion: ReturnType<typeof predictMovement> | undefined;
     let lastSend = 0;
     const gesture = new SwordInput();
-    let held: { pointerId: number; attack: SwordAttack } | undefined;
+    let held: { pointerId: number; hand: Hand; attack?: SwordAttack } | undefined;
     const cursor = cursorRef.current!;
     const swingDirection = new THREE.Vector3();
     let aim = 0;
@@ -96,7 +106,7 @@ export default function ArenaView({ room, factions, provinceId }: {
     const events = new AbortController();
     const options = { signal: events.signal };
     const updateHud = () => {
-      const next = readHud(room);
+      const next = readHud(room, provinceId);
       setHud(previous => {
         for (const key of Object.keys(next) as (keyof typeof next)[]) {
           if (previous[key] !== next[key]) return next;
@@ -113,6 +123,7 @@ export default function ArenaView({ room, factions, provinceId }: {
       const receivedAt = performance.now();
       updateHud();
       const { players, simulationTick } = room.state;
+      groundGear.sync(room.state);
       for (const [id, model] of models) {
         if (players.get(id)?.life === model.life) continue;
         removeModel(model);
@@ -120,7 +131,7 @@ export default function ArenaView({ room, factions, provinceId }: {
       }
       for (const [id, player] of players) {
         const { x, y, aim, attack, attackTick, health, life, respawnAt } = player;
-        const pose = { x, y, aim, attack, attackTick, simulationTick };
+        const pose = { x, y, aim, attack, attackTick, simulationTick, attackHand: player.attackHand, cover: player.cover };
         const model = models.get(id);
         if (id === room.sessionId && (!model || (model.health && !health))) {
           held = undefined;
@@ -149,6 +160,8 @@ export default function ArenaView({ room, factions, provinceId }: {
             displayedAim = aim;
           }
         }
+        const faction = currentFactions.current.find(f => f.id === player.factionId);
+        models.get(id)!.soldier.equip([...player.gear], faction);
       }
     }
     // An otherwise idle room may send no patches during the respawn countdown.
@@ -165,7 +178,11 @@ export default function ArenaView({ room, factions, provinceId }: {
         sequence: ++sequence, life: player.life, aim,
       };
       if (attack) command.attack = attack;
-      if (held) command.holding = true;
+      if (held) {
+        command.hand = held.hand;
+        if (held.attack) command.holding = true;
+        else command.covering = true;
+      }
       room.send("control", command);
       lastSend = performance.now();
     }
@@ -203,11 +220,22 @@ export default function ArenaView({ room, factions, provinceId }: {
     canvas.addEventListener("pointerleave", hideCursor, options);
     canvas.addEventListener("pointercancel", hideCursor, options);
     canvas.addEventListener("pointermove", aimAt, options);
+    canvas.addEventListener("contextmenu", event => event.preventDefault(), options);
     canvas.addEventListener("pointerdown", event => {
       const player = room.state.players.get(room.sessionId);
-      if (event.button !== 0 || held || !player?.health || player.attack) return;
+      if ((event.button !== 0 && event.button !== 2) || held || !player?.health || player.attack) return;
       aimAt(event);
-      held = { pointerId: event.pointerId, attack: gesture.attack(performance.now()) };
+      groundGear.draw(room.state, room.sessionId, camera, pointer);
+      if (event.button === 0 && groundGear.clickable) {
+        room.send("gear", { life: player.life, pickup: groundGear.pickup });
+        return;
+      }
+      const hand = event.button === 0 ? 0 : 1;
+      const active = inHand(player.gear, hand);
+      if (!active) return;
+      const attack = active.category === "shield" ? undefined
+        : active.swings ? gesture.attack(performance.now()) : "jab";
+      held = { pointerId: event.pointerId, hand, attack };
       canvas.setPointerCapture(event.pointerId);
       send(held.attack);
     }, options);
@@ -218,11 +246,24 @@ export default function ArenaView({ room, factions, provinceId }: {
       gesture.reset();
       send();
     }
+    // Pointerup only fires for the last released mouse button.
+    canvas.addEventListener("pointermove", event => {
+      if (held && !(event.buttons & (held.hand === 0 ? 1 : 2))) releaseAttack(event);
+    }, options);
     canvas.addEventListener("pointerup", releaseAttack, options);
     canvas.addEventListener("lostpointercapture", releaseAttack, options);
     canvas.addEventListener("pointercancel", releaseAttack, options);
     window.addEventListener("keydown", event => {
-      if (event.repeat || !["KeyW", "KeyA", "KeyS", "KeyD"].includes(event.code)) return;
+      if (event.repeat) return;
+      const life = models.get(room.sessionId)?.life;
+      if (event.code === "KeyE" && groundGear.pickup) room.send("gear", { life, pickup: groundGear.pickup });
+      if (event.code === "KeyQ") {
+        const gear = room.state.players.get(room.sessionId)?.gear;
+        if (!gear) return;
+        const [from, to] = handSlots(gear);
+        if (from >= 0 && to >= 0) room.send("gear", { life, from, to, expected: gear.join(",") });
+      }
+      if (!["KeyW", "KeyA", "KeyS", "KeyD"].includes(event.code)) return;
       keys.add(event.code);
     }, options);
     window.addEventListener("keyup", event => {
@@ -245,6 +286,7 @@ export default function ArenaView({ room, factions, provinceId }: {
       const steps = predict.tick(now);
       if (motion) {
         movement.data.life = local.life;
+        movement.data.covering = !!held && !held.attack;
         movement.data.moveX = Number(keys.has("KeyD")) - Number(keys.has("KeyA"));
         movement.data.moveY = Number(keys.has("KeyS")) - Number(keys.has("KeyW"));
         for (let i = 0; i < steps; i++) movement.send();
@@ -264,10 +306,16 @@ export default function ArenaView({ room, factions, provinceId }: {
       updateAim(localPose.x, localPose.y);
       // Follow the mouse directly, with the same short blend in every attack phase.
       displayedAim += angleDelta(displayedAim, aim) * (1 - Math.exp(-elapsed / 18));
-      if (cursor.style.visibility === "visible") {
+      const visible = cursor.style.visibility === "visible";
+      groundGear.draw(room.state, room.sessionId, camera, visible ? pointer : undefined);
+      if (visible) {
+        const canSwing = room.state.players.get(room.sessionId)!.gear.some(item => {
+          const definition = isItem(item) && equipment[item];
+          return definition && definition.category === "weapon" && definition.swings;
+        });
         const charge = held
           ? Number(held.attack === "left") - Number(held.attack === "right")
-          : gesture.charge(performance.now());
+          : canSwing ? gesture.charge(performance.now()) : 0;
         cursor.style.setProperty("--left", String(Math.max(0, charge)));
         cursor.style.setProperty("--right", String(Math.max(0, -charge)));
         cursor.classList.toggle("loaded", Math.abs(charge) === 1);
@@ -291,7 +339,7 @@ export default function ArenaView({ room, factions, provinceId }: {
           pose = health ? sampleArenaFrame(frames, renderTick) : frames.at(-1)!;
         }
         const { x: px, y: py } = pose;
-        const { attack, attackTick } = model === local ? localSwing : pose;
+        const { attack, attackTick, attackHand, cover } = model === local ? localSwing : pose;
         const angle = model === local && health ? displayedAim : pose.aim;
         const screen = new THREE.Vector3(px, 26, py).project(camera);
         // Include the full blade reach outside the viewport.
@@ -302,7 +350,7 @@ export default function ArenaView({ room, factions, provinceId }: {
           continue;
         }
         if (health) {
-          soldier.pose(px, py, angle, attack, attackTick, now);
+          soldier.pose(px, py, angle, attack, attackTick, now, attackHand, cover);
         } else {
           soldier.fall(px, py, angle, serverTime - (respawnAt - arenaRespawnDelayMs));
           label.hidden = true;
@@ -338,6 +386,7 @@ export default function ArenaView({ room, factions, provinceId }: {
     };
   }, [room, provinceId]);
 
+  const carried: Slot[] = hud.gear ? hud.gear.split(",").map(item => isItem(item) ? item : "") : emptyLoadout();
   return <>
     <div className="arena-canvas" ref={host} aria-label="3D battlefield">
       <svg ref={cursorRef} className="attack-cursor" aria-hidden="true"
@@ -348,6 +397,15 @@ export default function ArenaView({ room, factions, provinceId }: {
       </svg>
     </div>
     {failed && <p className="battle-error" role="alert">The battlefield needs WebGL 2. Check browser graphics acceleration.</p>}
+    <div className="battle-gear">
+      <span ref={hint} className="pickup-hint" />
+      {hud.covering && <span className="pickup-hint">Covering</span>}
+      <GearSlots key={hud.life + ":" + hud.gear} slots={carried} disabled={!hud.health || hud.attacking || hud.covering}
+        move={(from, to) => room.send("gear", { life: hud.life, from, to, expected: hud.gear })} />
+      <span className={hud.safe ? "safe-exit" : ""}>
+        {hud.safe ? "Safe exit" : carried.some(Boolean) ? "Exit at edge or friendly flag" : ""}
+      </span>
+    </div>
     <div className="battle-health">
       <strong>Health {hud.health}/{arenaMaxHealth}</strong>
       <progress value={hud.health} max={arenaMaxHealth} />

@@ -24,6 +24,8 @@ export type ArenaInput = {
   sequence: number;
   attack?: SwordAttack;
   holding?: boolean;
+  hand?: 0 | 1;
+  covering?: boolean;
 };
 
 export const windupTicks = 12;
@@ -37,10 +39,10 @@ export function angleDelta(from: number, to: number) {
 }
 
 export function stepArenaMovement(
-  player: ArenaPoint & Motion, input: { moveX: number; moveY: number },
+  player: ArenaPoint & Motion, input: { moveX: number; moveY: number; covering?: boolean },
   dt: number, layout: ProvinceArena,
 ) {
-  const speed = 155 / Math.max(1, Math.hypot(input.moveX, input.moveY));
+  const speed = (input.covering ? 77.5 : 155) / Math.max(1, Math.hypot(input.moveX, input.moveY));
   const response = 1 - Math.exp(-dt * 8);
   let vx = player.vx + (input.moveX * speed - player.vx) * response;
   let vy = player.vy + (input.moveY * speed - player.vy) * response;
@@ -65,18 +67,19 @@ function ease(t: number) {
 }
 
 // Hand coordinates are relative to the body. Positive sideways points right.
-export function swordPose(attack: string, tick: number) {
+export function swordPose(attack: string, tick: number, hand = 0) {
   const ready = attack ? ease(tick / windupTicks) * ease((attackTicks - tick) / (attackTicks - strikeEnd)) : 0;
   const stroke = Math.max(0, Math.min(1, (tick - windupTicks) / (strikeEnd - windupTicks)));
   const jab = attack === "jab";
+  const side = hand === 1 ? -1 : 1;
   const angle = jab ? 0 : (attack === "left" ? 1 : -1) * 1.28 * (1 - 2 * stroke);
   const forward = jab ? -4 + 20 * stroke : Math.cos(angle) * 11;
-  const sideways = jab ? 2 : Math.sin(angle) * 11;
+  const sideways = jab ? 2 * side : Math.sin(angle) * 11;
   return {
     forward: 4 + (forward - 4) * ready,
-    sideways: 9.5 + (sideways - 9.5) * ready,
+    sideways: 9.5 * side + (sideways - 9.5 * side) * ready,
     height: 12 + 7 * ready,
-    angle: 0.45 + (angle - 0.45) * ready,
+    angle: 0.45 * side + (angle - 0.45 * side) * ready,
     pitch: -0.43 * (1 - ready) + Math.sin(Math.PI * ready) * 0.48,
   };
 }

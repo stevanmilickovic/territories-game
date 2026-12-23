@@ -441,3 +441,79 @@ button:disabled { opacity: 0.65; }
 @media (min-width: 68rem) {
   .flag-overflow { top: calc((100dvh - min(100vw, 100dvh)) / 2 + 0.5rem); }
 }
+
+.inventory-panel summary { cursor: pointer; padding: 0.65rem; font-weight: bold; }
+.inventory-panel .overlay-content { border-top: 1px solid #53655b; font-size: 0.88rem; }
+.inventory-panel h3 { margin: 1rem 0 0; }
+.gear-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 0.4rem;
+}
+.inventory-panel .gear-grid:last-child { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.gear-grid button {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  aspect-ratio: 1;
+  padding: 0;
+  background: #10201f;
+  border: 1px solid #586d5f;
+  border-radius: 4px;
+  touch-action: none;
+  user-select: none;
+}
+.gear-grid button:has(svg) { background: #30433a; cursor: grab; }
+.gear-grid button:hover, .gear-grid button.over, .gear-grid [aria-pressed="true"] {
+  border-color: #ffda69;
+  background: #4c5334;
+}
+.gear-grid svg { height: 85%; width: 85%; pointer-events: none; }
+.gear-grid small {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  translate: -50% 0;
+  color: #ffdc8f;
+  background: #10201fdf;
+  font-size: 9px;
+  padding: 0 2px;
+}
+.gear-ghost {
+  position: fixed;
+  z-index: 10;
+  width: 42px;
+  height: 42px;
+  translate: -50% -50%;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 2px #111);
+}
+.inventory-panel p { color: #c4d3c4; }
+.inventory-panel { pointer-events: auto; }
+
+.battle-gear {
+  position: absolute;
+  left: 50%;
+  bottom: 2%;
+  width: min(39%, 15rem);
+  margin-left: max(-19.5%, -7.5rem);
+  display: grid;
+  justify-items: center;
+  gap: 0.28em;
+  padding: 0.45em;
+  background: #142725e0;
+  border: 1px solid #acb58a;
+  border-radius: 0.35em;
+  font-size: clamp(0.63rem, 1.6vmin, 0.9rem);
+}
+.battle-gear .gear-slots { width: 100%; }
+.battle-gear .gear-grid { margin-top: 0; }
+.battle-gear span:empty { display: none; }
+.pickup-hint { color: #ffda69; }
+.safe-exit { color: #bdeb8c; }
+@media (max-width: 600px) {
+  .battle-gear { width: 39%; text-align: center; }
+  .battle-menu { max-width: 27%; }
+  .battle-menu:has(details[open]) { max-width: 70%; max-height: 90%; overflow: auto; z-index: 2; }
+}
