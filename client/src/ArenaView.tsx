@@ -1,471 +1,232 @@
-import { Callbacks, Predict, type Room } from "@colyseus/sdk";
-import Phaser from "phaser";
-import { useEffect, useRef } from "react";
+import { Predict, type Room } from "@colyseus/sdk";
+import { useEffect, useRef, useState } from "react";
+import * as THREE from "three";
 import { ArenaInput, type ArenaState } from "../../shared/src/arena-schema";
 import {
-  arenaCaptureRadius, arenaCaptureTicks, arenaMaxHealth, arenaPickupRadius,
-  arenaAimFromMount, arenaFiringAngle, arenaProjectilePath, arenaWeapon, stepArenaMovement,
-  type ArenaPoint, type ArenaShot,
+  arenaCaptureTicks, arenaMaxHealth, arenaPickupRadius, arenaAimFromMount, arenaFiringAngle,
+  arenaProjectilePath, arenaWeapon, stepArenaMovement, type ArenaShot,
 } from "../../shared/src/arena";
-import { factionFlag, type Faction } from "../../shared/src/factions.ts";
+import type { Faction } from "../../shared/src/factions";
 import { getProvinceArena } from "../../shared/src/province-arena";
-import grassUrl from "./assets/battle/grass.png";
-import treeUrl from "./assets/battle/tree.png";
-import { ArenaSprites, arenaSpriteDepth } from "./ArenaSprites";
+import { battlefield } from "./Battlefield";
+import { Soldier, disposeMeshes, part, sword, type SwordMotion } from "./Soldier";
 import { ArenaProjectileVisuals } from "./ArenaProjectileVisuals";
 
-const viewportSize = 480;
-const weaponSlot = new Phaser.Geom.Rectangle(viewportSize / 2 - 36, viewportSize - 52, 72, 40);
-const itemHitRadius = 10;
-const healthBarWidth = 112;
-const impactDuration = 340;
-const playerInterpolation = {
-  x: "lerp",
-  y: "lerp",
-  aim: { mode: "lerp", angle: true },
-} as const;
+type BattleRoom = Room<unknown, ArenaState>;
+
+function readHud(room: BattleRoom) {
+  const { players, captureFactionId, captureTicks, captureContested, ownerFactionId } = room.state;
+  const player = players.get(room.sessionId);
+  return {
+    captureFactionId, captureTicks, captureContested, ownerFactionId,
+    health: player?.health ?? arenaMaxHealth,
+    seconds: player?.respawnAt ? Math.ceil((player.respawnAt - room.clock.serverNow()) / 1000) : 0,
+    equipped: !!player?.equippedWeaponId,
+    ammo: player?.reloadAt ? "Reloading" : player?.magazineRounds,
+  };
+}
 
 export default function ArenaView({ room, factions, provinceId }: {
-  room: Room<unknown, ArenaState>;
+  room: BattleRoom;
   factions: readonly Faction[];
   provinceId: string;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const currentFactions = useRef(factions);
+  const [hud, setHud] = useState(() => readHud(room));
+  const [failed, setFailed] = useState(false);
+  const owner = factions.find(f => f.id === hud.ownerFactionId);
+  const capturing = factions.find(f => f.id === hud.captureFactionId);
+
+  useEffect(() => { currentFactions.current = factions; }, [factions]);
 
   useEffect(() => {
-    currentFactions.current = factions;
-  }, [factions]);
-
-  useEffect(() => {
-    const parent = host.current;
-    if (!parent) return;
+    const parent = host.current!;
     const layout = getProvinceArena(provinceId);
-    const { width, height, capturePoint } = layout;
+    let field;
+    try {
+      field = battlefield(parent, layout);
+    } catch (error) {
+      console.error(error);
+      setFailed(true);
+      return;
+    }
+    const { renderer, scene, camera, canvas, setOwner } = field;
     const predict = Predict.get(room, { mode: "lerp", delay: 100 });
     const input = room.input({ type: ArenaInput });
-    const backingSize = () => Math.max(1, Math.round(parent.getBoundingClientRect().width * window.devicePixelRatio));
-    let renderPixels = backingSize();
-    let renderScale = renderPixels / viewportSize;
+    const interpolation = { x: "lerp", y: "lerp", aim: { mode: "lerp", angle: true } } as const;
+    const models = new Map<string, { soldier: Soldier; label: HTMLElement; life: number; shots: number }>();
+    const projectiles = new ArenaProjectileVisuals();
+    const items = new Map<string, THREE.Group>();
+    const bullets = new Map<string, THREE.Mesh>();
+    const impacts = new Map<THREE.Mesh, number>();
+    const keys = new Set<string>();
+    const pointer = new THREE.Vector2(0.5, 0);
+    const ray = new THREE.Raycaster();
+    const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0));
+    const target = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    let resetPrediction: (() => void) | undefined;
+    let fire = false, held = false, aiming = false, reload = false;
+    let shotCooldown = 0;
+    const pendingShots = new Set<number>();
+    let pendingReload: number | undefined;
+    let turn = 0, lastTurn = -Infinity;
+    let motion: SwordMotion = "jab";
+    let hovered: string | undefined;
     let audio: AudioContext | undefined;
+    let hitUntil = 0;
+    const events = new AbortController();
+    const options = { signal: events.signal };
+    const updateHud = () => {
+      const next = readHud(room);
+      setHud(previous => {
+        for (const key of Object.keys(next) as (keyof typeof next)[]) {
+          if (previous[key] !== next[key]) return next;
+        }
+        return previous;
+      });
+    };
+    room.onStateChange(updateHud);
+    const stopShots = room.onMessage<ArenaShot>("arenaShot", shot => {
+      const now = performance.now();
+      projectiles.finish(shot.projectileId, now);
+      const spark = part(scene, new THREE.OctahedronGeometry(4), shot.hit ? "#ef4d28" : "#ffdc80", shot.to.x, 8, shot.to.y);
+      impacts.set(spark, now);
+      if (shot.hit && shot.shooterId === room.sessionId) hitUntil = now + 180;
+    });
 
-    class ArenaScene extends Phaser.Scene {
-      private markers!: Phaser.GameObjects.Graphics;
-      private impactGraphics!: Phaser.GameObjects.Graphics;
-      private sprites!: ArenaSprites;
-      private slotLabel!: Phaser.GameObjects.Text;
-      private slotWeapon!: Phaser.GameObjects.Image;
-      private reloadBar!: Phaser.GameObjects.Rectangle;
-      private itemPress = false;
-      private draggingWeaponLife?: number;
-      private hud!: Phaser.GameObjects.Text;
-      private healthLabel!: Phaser.GameObjects.Text;
-      private healthBar!: Phaser.GameObjects.Rectangle;
-      private ownerLabel!: Phaser.GameObjects.Text;
-      private captureLabel!: Phaser.GameObjects.Text;
-      private captureBar!: Phaser.GameObjects.Rectangle;
-      private captureBanner!: Phaser.GameObjects.Graphics;
-      private bannerOwner: Faction | undefined | null = null;
-      private keys?: Record<"up" | "down" | "left" | "right", Phaser.Input.Keyboard.Key>;
-      private trackingPlayers = false;
-      private resetLocalPrediction?: () => void;
-      private readShotPose?: () => ArenaPoint & { aim: number };
-      private readonly playerLives = new WeakMap<object, number>();
-      private readonly nameLabels = new Map<string, Phaser.GameObjects.Text>();
-      private firePressed = false;
-      private reloadPressed = false;
-      private pendingReload?: number;
-      private shotCooldown = 0;
-      private hitUntil = 0;
-      private lastLocalFire = -Infinity;
-      private impacts: { point: ArenaPoint; aim: number; at: number; hit: boolean }[] = [];
-      private readonly pendingRounds = new Set<number>();
-      private readonly projectiles = new ArenaProjectileVisuals();
-
-      preload() {
-        this.load.image("battle-grass", grassUrl);
-        this.load.image("battle-tree", treeUrl);
-        ArenaSprites.preload(this);
+    function aimAt(event: PointerEvent) {
+      const rect = canvas.getBoundingClientRect();
+      const x = (event.clientX - rect.left) / rect.width * 2 - 1;
+      const y = 1 - (event.clientY - rect.top) / rect.height * 2;
+      const rotation = pointer.y * x - pointer.x * y;
+      if (Math.abs(rotation) > 0.002 && event.type === "pointermove") {
+        turn = rotation;
+        lastTurn = performance.now();
       }
-
-      create() {
-        const camera = this.cameras.main.setOrigin(0, 0).setZoom(renderScale);
-        const context = this.game.canvas.getContext("2d");
-        if (!context) throw new Error("Could not access the arena canvas.");
-        const boundary = new Path2D();
-        for (const ring of layout.rings) {
-          boundary.moveTo(ring[0].x, ring[0].y);
-          for (const point of ring.slice(1)) boundary.lineTo(point.x, point.y);
-          boundary.closePath();
+      pointer.set(x, y);
+      projectPointer();
+    }
+    function projectPointer() {
+      ray.setFromCamera(pointer, camera);
+      ray.ray.intersectPlane(ground, target);
+      hovered = undefined;
+      const player = room.state.players.get(room.sessionId);
+      if (!player?.health || player.equippedWeaponId) return;
+      let nearest = 13;
+      for (const [id, item] of room.state.groundItems) {
+        if (Math.hypot(item.x - player.x, item.y - player.y) > arenaPickupRadius) continue;
+        const distance = Math.hypot(item.x - target.x, item.y - target.z);
+        if (distance < nearest) {
+          nearest = distance;
+          hovered = id;
         }
-        // Repeat the single tile in world coordinates so the pattern stays fixed as the camera moves.
-        const tile = this.textures.get("battle-grass").getSourceImage();
-        const grass = tile instanceof HTMLImageElement || tile instanceof HTMLCanvasElement
-          ? context.createPattern(tile, "repeat") : null;
-        camera.on(Phaser.Cameras.Scene2D.Events.PRE_RENDER, () => {
-          context.save();
-          context.setTransform(renderScale, 0, 0, renderScale, -camera.scrollX * renderScale, -camera.scrollY * renderScale);
-          context.imageSmoothingEnabled = false;
-          context.fillStyle = grass ?? "#263c34";
-          context.fill(boundary, "evenodd");
-          context.strokeStyle = "#77988b";
-          context.lineWidth = 2;
-          context.stroke(boundary);
-          context.restore();
-        });
+      }
+    }
+    canvas.addEventListener("contextmenu", event => event.preventDefault(), options);
+    canvas.addEventListener("pointermove", aimAt, options);
+    canvas.addEventListener("pointerdown", event => {
+      aimAt(event);
+      if (event.button === 2) aiming = true;
+      if (event.button !== 0) return;
+      const player = room.state.players.get(room.sessionId);
+      if (!player?.health) return;
+      if (hovered) {
+        room.send("pickUpWeapon", { itemId: hovered, life: player.life });
+        return;
+      }
+      motion = performance.now() - lastTurn > 160 ? "jab" : turn > 0 ? "left" : "right";
+      fire = held = true;
+      if (typeof AudioContext !== "undefined") {
+        audio ??= new AudioContext();
+        void audio.resume().catch(() => {});
+      }
+    }, options);
+    window.addEventListener("pointerup", event => {
+      if (event.button === 0) held = false;
+      if (event.button === 2) aiming = false;
+    }, options);
+    window.addEventListener("keydown", event => {
+      keys.add(event.code);
+      if (event.repeat) return;
+      if (event.code === "KeyR") reload = true;
+      if (event.code === "Space" && !(event.target instanceof HTMLButtonElement)) {
+        event.preventDefault();
+        const player = room.state.players.get(room.sessionId);
+        if (player?.health) room.send("pickUpNearestWeapon", player.life);
+      }
+    }, options);
+    window.addEventListener("keyup", event => keys.delete(event.code), options);
+    window.addEventListener("blur", () => {
+      keys.clear();
+      fire = held = reload = aiming = false;
+    }, options);
 
-        const floor = this.add.graphics();
-        floor.lineStyle(4, 0x172627).strokeCircle(capturePoint.x, capturePoint.y, arenaCaptureRadius);
-        floor.lineStyle(2, 0xaabc95).strokeCircle(capturePoint.x, capturePoint.y, arenaCaptureRadius);
-        this.markers = this.add.graphics();
-        this.impactGraphics = this.add.graphics().setDepth(2.15);
-        this.captureBanner = this.add.graphics().setDepth(arenaSpriteDepth(capturePoint.y));
-        this.sprites = new ArenaSprites(this);
-        this.slotWeapon = this.sprites.createSlotWeapon();
-        this.textures.get("battle-tree").setFilter(Phaser.Textures.FilterMode.NEAREST);
-        for (const tree of layout.trees) {
-          floor.fillStyle(0x172627, 0.38).fillEllipse(tree.x + 2, tree.y + 3, 34, 12);
-          this.add.image(tree.x, tree.y, "battle-tree").setOrigin(14 / 32, 27 / 32).setScale(2).setDepth(arenaSpriteDepth(tree.y));
-        }
-        const hudStyle = {
-          fontFamily: "sans-serif", fontSize: "15px", color: "#e8eddf", resolution: renderScale,
-          stroke: "#172627", strokeThickness: 3,
-        };
-        this.healthLabel = this.add.text(12, 10, `Health ${arenaMaxHealth}/${arenaMaxHealth}`, hudStyle).setScrollFactor(0).setDepth(3);
-        this.add.rectangle(12, 30, healthBarWidth, 8, 0x172627).setOrigin(0, 0).setScrollFactor(0).setDepth(3);
-        this.healthBar = this.add.rectangle(13, 31, healthBarWidth - 2, 6, 0xb8cd9d).setOrigin(0, 0).setScrollFactor(0).setDepth(3);
-        this.hud = this.add.text(12, 43, "", hudStyle).setScrollFactor(0).setDepth(3);
-        this.ownerLabel = this.add.text(viewportSize - 12, 12, "", hudStyle).setOrigin(1, 0).setScrollFactor(0).setDepth(3);
-        this.captureLabel = this.add.text(viewportSize - 12, 32, "", hudStyle).setOrigin(1, 0).setScrollFactor(0).setDepth(3);
-        this.add.rectangle(viewportSize - 172, 52, 160, 6, 0x41584d).setOrigin(0, 0).setScrollFactor(0).setDepth(3);
-        this.captureBar = this.add.rectangle(viewportSize - 172, 52, 160, 6, 0xaabc95).setOrigin(0, 0).setScrollFactor(0).setDepth(3);
-        this.add.rectangle(weaponSlot.centerX, weaponSlot.centerY, weaponSlot.width, weaponSlot.height, 0x172627)
-          .setStrokeStyle(1, 0xaabc95).setScrollFactor(0).setDepth(3);
-        this.slotLabel = this.add.text(weaponSlot.centerX, weaponSlot.centerY, "Empty", { ...hudStyle, fontSize: "11px" })
-          .setOrigin(0.5).setScrollFactor(0).setDepth(4);
-        this.reloadBar = this.add.rectangle(weaponSlot.x + 3, weaponSlot.bottom - 3, weaponSlot.width - 6, 2, 0xf4ce79)
-          .setOrigin(0, 0).setScrollFactor(0).setDepth(4).setVisible(false);
-
-        const resizeScene = () => {
-          camera.setZoom(renderScale);
-          for (const text of [this.hud, this.healthLabel, this.ownerLabel, this.captureLabel, this.slotLabel, ...this.nameLabels.values()]) {
-            text.setResolution(renderScale);
-          }
-        };
-        this.scale.on(Phaser.Scale.Events.RESIZE, resizeScene);
-        this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.scale.off(Phaser.Scale.Events.RESIZE, resizeScene));
-
-        const releaseItem = (pointer: Phaser.Input.Pointer) => {
-          if (pointer.button !== 0) return;
-          const life = this.draggingWeaponLife;
-          this.draggingWeaponLife = undefined;
-          this.itemPress = false;
-          if (life !== undefined && !weaponSlot.contains(pointer.x / renderScale, pointer.y / renderScale)) {
-            room.send("dropWeapon", life);
-          }
-        };
-        this.input.on("pointerup", releaseItem);
-        this.input.on("pointerupoutside", releaseItem);
-        this.input.on("gameout", () => { this.game.canvas.style.cursor = ""; });
-        this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => { this.game.canvas.style.cursor = ""; });
-
-        const canvas = this.game.canvas;
-        const preventContextMenu = (event: MouseEvent) => event.preventDefault();
-        canvas.addEventListener("contextmenu", preventContextMenu);
-        this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => canvas.removeEventListener("contextmenu", preventContextMenu));
-        this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
-          if (pointer.button !== 0 || !pointer.leftButtonDown()) return;
-          const player = room.state?.players.get(room.sessionId);
-          if (weaponSlot.contains(pointer.x / renderScale, pointer.y / renderScale)) {
-            this.itemPress = true;
-            if (player?.health && player.equippedWeaponId === arenaWeapon.id) {
-              this.draggingWeaponLife = player.life;
+    let previous = performance.now();
+    renderer.setAnimationLoop(now => {
+      const players = room.state.players;
+      const local = players.get(room.sessionId);
+      if (!local) return;
+      if (!resetPrediction) {
+        predict.attachAll("players", interpolation);
+        const reconciler = predict.reconciler(local, {
+          input, fields: ["x", "y", "aim"], smoothMs: 65,
+          step: ({ dt }, player, command) => {
+            if (local.health && command.life === local.life) {
+              Object.assign(player, stepArenaMovement(player, command, dt, layout));
             }
-            return;
-          }
-          const itemId = this.hoveredItem(pointer);
-          if (player && !player.equippedWeaponId && itemId !== undefined) {
-            this.itemPress = true;
-            room.send("pickUpWeapon", { itemId, life: player.life });
-            return;
-          }
-          this.firePressed = true;
-          if (typeof AudioContext !== "undefined") {
-            audio ??= new AudioContext();
-            void audio.resume().catch(() => {});
-          }
+          },
         });
-        const stopShots = room.onMessage<ArenaShot>("arenaShot", (shot) => {
-          this.projectiles.finish(shot.projectileId, performance.now());
-          this.impacts.push({ point: shot.to, aim: Math.atan2(shot.to.y - shot.from.y, shot.to.x - shot.from.x),
-            at: performance.now(), hit: shot.hit });
-          if (shot.shooterId === room.sessionId && shot.hit) {
-            this.hitUntil = performance.now() + 180;
-          }
-        });
-        this.events.once(Phaser.Scenes.Events.SHUTDOWN, stopShots);
-        const keyboard = this.input.keyboard;
-        if (keyboard) {
-          this.keys = {
-            up: keyboard.addKey("W"),
-            down: keyboard.addKey("S"),
-            left: keyboard.addKey("A"),
-            right: keyboard.addKey("D"),
-          };
-          const pickUpNearest = (event: KeyboardEvent) => {
-            if (event.target instanceof HTMLElement && event.target.closest("button, input, textarea, select, a, [contenteditable]")) return;
-            event.preventDefault();
-            if (event.repeat) return;
-            const player = room.state?.players.get(room.sessionId);
-            if (player?.health) room.send("pickUpNearestWeapon", player.life);
-          };
-          keyboard.on("keydown-SPACE", pickUpNearest);
-          const reload = (event: KeyboardEvent) => {
-            if (!event.repeat) this.reloadPressed = true;
-          };
-          keyboard.on("keydown-R", reload);
-          this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-            keyboard.off("keydown-SPACE", pickUpNearest);
-            keyboard.off("keydown-R", reload);
-          });
-        }
+        resetPrediction = () => reconciler.reset();
       }
-
-      private renderImpacts(now: number) {
-        const sparks = this.impactGraphics;
-        sparks.clear();
-        this.impacts = this.impacts.filter(({ at }) => now - at < impactDuration);
-        for (const { point: { x, y }, aim, at, hit } of this.impacts) {
-          const progress = (now - at) / impactDuration;
-          const fade = 1 - progress;
-          const travel = 1 - fade ** 2;
-          const size = hit ? 36 : 25;
-          const highlight = hit ? 0xffd2a0 : 0xffedb2;
-          const accent = hit ? 0xe44729 : 0xf59738;
-          if (progress < 0.3) {
-            const core = 3 + progress * 16;
-            sparks.fillStyle(accent, 1 - progress / 0.3).fillRect(x - core, y - core / 3, core * 2, core * 2 / 3);
-            sparks.fillRect(x - core / 3, y - core, core * 2 / 3, core * 2);
-            sparks.fillStyle(0xfff7db, fade).fillRect(x - 2, y - 2, 4, 4);
-            sparks.lineStyle(2, highlight, fade * 0.8).strokeCircle(x, y, 4 + travel * size * 0.55);
-          }
-          const count = hit ? 12 : 9;
-          const spread = hit ? Math.PI * 2 : Math.PI * 1.25;
-          for (let index = 0; index < count; index++) {
-            const angle = aim + Math.PI - spread / 2 + index * spread / count;
-            const reach = size * travel * (0.6 + (index % 3) * 0.2);
-            const px = Math.round(x + Math.cos(angle) * reach);
-            const py = Math.round(y + Math.sin(angle) * reach + progress * progress * 8);
-            const pixel = index % 3 === 0 ? 4 : 2;
-            sparks.fillStyle(index % 2 === 0 ? highlight : accent, fade).fillRect(px, py, pixel, pixel);
-          }
-        }
+      const snap = models.get(room.sessionId)?.life !== local.life;
+      if (snap && models.has(room.sessionId)) {
+        resetPrediction();
+        fire = held = reload = false;
+        shotCooldown = 0;
+        pendingShots.clear();
+        pendingReload = undefined;
       }
-
-      private hoveredItem(pointer: Phaser.Input.Pointer) {
-        const player = room.state?.players.get(room.sessionId);
-        const pointerX = pointer.x / renderScale, pointerY = pointer.y / renderScale;
-        if (!player?.health || weaponSlot.contains(pointerX, pointerY)) return;
-        const { scrollX, scrollY } = this.cameras.main;
-        const playerX = predict.value(player, "x");
-        const playerY = predict.value(player, "y");
-        let closest = itemHitRadius;
-        let hoveredId: string | undefined;
-        for (const [id, item] of room.state.groundItems) {
-          if (Math.hypot(item.x - playerX, item.y - playerY) > arenaPickupRadius) continue;
-          const distance = Math.hypot(item.x - pointerX - scrollX, item.y - pointerY - scrollY);
-          if (distance > closest) continue;
-          closest = distance;
-          hoveredId = id;
-        }
-        return hoveredId;
+      const steps = predict.tick(now);
+      const x = predict.value(local, "x"), y = predict.value(local, "y");
+      const look = aiming && local.equippedWeaponId ? 60 : 0;
+      const follow = snap ? 1 : 1 - Math.exp(-(now - previous) / 90);
+      previous = now;
+      center.lerp(new THREE.Vector3(x + pointer.x * look, 0, y - pointer.y * look), follow);
+      camera.position.set(center.x, 640, center.z + 440);
+      camera.lookAt(center);
+      camera.updateMatrixWorld();
+      projectPointer();
+      canvas.style.cursor = hovered ? "pointer" : "crosshair";
+      for (const sequence of pendingShots) {
+        if (!local.equippedWeaponId || sequence <= input.lastProcessed) pendingShots.delete(sequence);
       }
-
-      private renderName(sessionId: string, displayName: string, x: number, y: number, placed: Phaser.GameObjects.Text[]) {
-        let label = this.nameLabels.get(sessionId);
-        if (!label) {
-          label = this.add.text(0, 0, displayName, {
-            fontFamily: "sans-serif",
-            fontSize: "12px",
-            color: "#e8eddf",
-            stroke: "#172627",
-            strokeThickness: 3,
-            resolution: renderScale,
-          }).setOrigin(0.5, 1).setDepth(2.5);
-          this.nameLabels.set(sessionId, label);
-        }
-        const { scrollX, scrollY } = this.cameras.main;
-        const inView = x >= scrollX && x <= scrollX + viewportSize && y >= scrollY && y <= scrollY + viewportSize;
-        const halfWidth = label.width / 2;
-        const labelX = Phaser.Math.Clamp(x, scrollX + halfWidth, scrollX + viewportSize - halfWidth);
-        const top = scrollY + label.height;
-        let labelY = Math.max(top, y - 27);
-        if (inView) {
-          const overlapping = placed.filter(other => Math.abs(other.x - labelX) < (other.width + label.width) / 2 + 2);
-          const overlap = () => overlapping.find(other => labelY > other.y - other.height - 2 && labelY < other.y + label.height + 2);
-          let other = overlap();
-          while (other && other.y - other.height - 2 >= top) {
-            labelY = other.y - other.height - 2;
-            other = overlap();
-          }
-          if (other) {
-            labelY = Math.max(top, y - 27);
-            while ((other = overlap())) labelY = other.y + label.height + 2;
-          }
-          placed.push(label);
-        }
-        label.setPosition(labelX, labelY).setVisible(inView);
+      if (!local.equippedWeaponId || (pendingReload !== undefined && pendingReload <= input.lastProcessed)) {
+        pendingReload = undefined;
       }
-
-      private renderCapture() {
-        const { captureFactionId, captureTicks, captureContested, ownerFactionId } = room.state;
-        const faction = currentFactions.current.find(({ id }) => id === captureFactionId);
-        const owner = currentFactions.current.find(({ id }) => id === ownerFactionId);
-        this.ownerLabel.setText(owner ? `Owned by ${owner.name}` : ownerFactionId ? "Owned territory" : "Unclaimed territory");
-        this.captureLabel.setText(captureContested
-          ? "Capture paused · Center contested"
-          : captureFactionId ? `${faction?.name ?? "A faction"} is capturing` : "Capture point");
-        this.captureBar.setScale(captureTicks / arenaCaptureTicks, 1);
-        this.captureBar.setFillStyle(faction ? Phaser.Display.Color.HexStringToColor(faction.color).color : 0xaabc95);
-        if (this.bannerOwner !== owner) {
-          this.bannerOwner = owner;
-          const { x, y } = capturePoint;
-          const poleHeight = 52;
-          const top = y - poleHeight;
-          const pixel = 3;
-          const flag = factionFlag(owner);
-          const gridSize = Math.sqrt(flag.length);
-          const size = gridSize * pixel;
-          const banner = this.captureBanner;
-          banner.clear();
-          banner.fillStyle(0x172627, 0.65).fillEllipse(x, y, 14, 6);
-          banner.fillStyle(0x172627).fillRect(x - 2, top - 4, 4, poleHeight + 4);
-          banner.fillStyle(0xd7c4a0).fillRect(x - 1, top - 3, 2, poleHeight + 3);
-          banner.fillStyle(0x172627).fillRect(x + 1, top - 1, size + 2, size + 2);
-          flag.forEach((color, index) => {
-            banner.fillStyle(Phaser.Display.Color.HexStringToColor(color).color)
-              .fillRect(x + 2 + index % gridSize * pixel, top + Math.floor(index / gridSize) * pixel, pixel, pixel);
-          });
-        }
-      }
-
-      update(_time: number, delta: number) {
-        const players = room.state?.players;
-        const localPlayer = players?.get(room.sessionId);
-        if (!players || !localPlayer) return;
-        this.renderCapture();
-        if (!this.trackingPlayers) {
-          predict.attachAll("players", playerInterpolation);
-          const stopRemovingNames = Callbacks.get(room).onRemove("players", (_player, sessionId) => {
-            this.nameLabels.get(sessionId)?.destroy();
-            this.nameLabels.delete(sessionId);
-            this.sprites.removeSoldier(sessionId);
-          });
-          this.events.once(Phaser.Scenes.Events.SHUTDOWN, stopRemovingNames);
-          const reconciler = predict.reconciler(localPlayer, {
-            input,
-            fields: ["x", "y", "aim"],
-            smoothMs: 65,
-            step: ({ dt }, player, command) => {
-              if (localPlayer.health > 0 && command.life === localPlayer.life) {
-                Object.assign(player, stepArenaMovement(player, command, dt, layout));
-              }
-            },
-          });
-          this.resetLocalPrediction = () => reconciler.reset();
-          this.readShotPose = () => reconciler.state;
-          this.trackingPlayers = true;
-        }
-
-        let snapCamera = !this.playerLives.has(localPlayer);
-        for (const [sessionId, player] of players) {
-          const previousLife = this.playerLives.get(player);
-          if (previousLife === player.life) continue;
-          this.playerLives.set(player, player.life);
-          if (previousLife === undefined) continue;
-          if (sessionId === room.sessionId) {
-            this.resetLocalPrediction?.();
-            snapCamera = true;
-            this.firePressed = false;
-            this.draggingWeaponLife = undefined;
-            this.shotCooldown = 0;
-            this.pendingRounds.clear();
-            this.pendingReload = undefined;
-            this.reloadPressed = false;
-            this.hitUntil = 0;
-            this.lastLocalFire = -Infinity;
-          } else {
-            predict.detach(player);
-            predict.attach(player, playerInterpolation);
-          }
-        }
-
-        const now = performance.now();
-        const steps = predict.tick(now);
-        const camera = this.cameras.main;
-        const halfViewport = viewportSize / 2;
-        const follow = snapCamera ? 1 : 1 - Math.exp(-delta / 90);
-        const pointer = this.input.activePointer;
-        // Convert backing pixels to the fixed logical viewport before adding current camera scroll.
-        const pointerX = pointer.x / renderScale, pointerY = pointer.y / renderScale;
-        const hasWeapon = localPlayer.equippedWeaponId === arenaWeapon.id;
-        const aiming = hasWeapon && localPlayer.health > 0 && pointer.rightButtonDown();
-        const playerX = predict.value(localPlayer, "x"), playerY = predict.value(localPlayer, "y");
-        const centeredX = Phaser.Math.Clamp(playerX - halfViewport, 0, width - viewportSize);
-        const centeredY = Phaser.Math.Clamp(playerY - halfViewport, 0, height - viewportSize);
-        const lookX = pointerX + centeredX - playerX, lookY = pointerY + centeredY - playerY;
-        const lookScale = aiming ? 60 / Math.max(halfViewport, Math.hypot(lookX, lookY)) : 0;
-        const targetX = Phaser.Math.Clamp(centeredX + lookX * lookScale, 0, width - viewportSize);
-        const targetY = Phaser.Math.Clamp(centeredY + lookY * lookScale, 0, height - viewportSize);
-        camera.setScroll(
-          Phaser.Math.Linear(camera.scrollX, targetX, follow),
-          Phaser.Math.Linear(camera.scrollY, targetY, follow),
-        );
-
-        const aimX = Phaser.Math.Clamp(pointerX + camera.scrollX, 0, width);
-        const aimY = Phaser.Math.Clamp(pointerY + camera.scrollY, 0, height);
-        if (!hasWeapon || (this.pendingReload !== undefined && this.pendingReload <= input.lastProcessed)) {
-          this.pendingReload = undefined;
-        }
-        for (const sequence of this.pendingRounds) {
-          if (!hasWeapon || sequence <= input.lastProcessed) this.pendingRounds.delete(sequence);
-        }
-        let rounds = Math.max(0, localPlayer.magazineRounds - this.pendingRounds.size);
-        let predictedShot = false;
-        for (let step = 0; step < steps; step++) {
-          input.data.moveX = Number(Boolean(this.keys?.right.isDown)) - Number(Boolean(this.keys?.left.isDown));
-          input.data.moveY = Number(Boolean(this.keys?.down.isDown)) - Number(Boolean(this.keys?.up.isDown));
-          input.data.aimX = aimX;
-          input.data.aimY = aimY;
-          input.data.life = localPlayer.life;
-          input.data.aiming = aiming;
-          const canShoot = hasWeapon && localPlayer.health > 0 && rounds > 0 && !localPlayer.reloadAt && this.pendingReload === undefined;
-          input.data.reload = this.reloadPressed && canShoot && rounds < arenaWeapon.magazineSize;
-          this.reloadPressed = false;
-          this.shotCooldown = Math.max(0, this.shotCooldown - 1);
-          input.data.fire = this.shotCooldown === 0 && canShoot && !input.data.reload && !this.itemPress
-            && (this.firePressed || pointer.leftButtonDown());
-          this.firePressed = false;
-          const sequence = input.send();
-          if (input.data.reload) this.pendingReload = sequence;
-          if (input.data.fire) {
-            this.pendingRounds.add(sequence);
-            rounds--;
-            this.shotCooldown = arenaWeapon.shotIntervalTicks;
-            predictedShot = true;
-            this.lastLocalFire = now;
-            const pose = this.readShotPose?.() ?? localPlayer;
-            const angle = arenaFiringAngle(pose.aim, aiming, sequence, localPlayer.life);
-            const path = arenaProjectilePath(layout, pose, angle);
-            this.projectiles.predict(`${room.sessionId}:${sequence}`, sequence, path, now);
-          }
-        }
-
-        const localX = predict.value(localPlayer, "x");
-        const localY = predict.value(localPlayer, "y");
-        const localAim = arenaAimFromMount({ x: localX, y: localY }, { x: aimX, y: aimY }, predict.value(localPlayer, "aim"));
-
-        if (predictedShot) {
+      for (let i = 0; i < steps; i++) {
+        const command = input.data;
+        command.moveX = Number(keys.has("KeyD")) - Number(keys.has("KeyA"));
+        command.moveY = Number(keys.has("KeyS")) - Number(keys.has("KeyW"));
+        command.aimX = THREE.MathUtils.clamp(target.x, 0, layout.width);
+        command.aimY = THREE.MathUtils.clamp(target.z, 0, layout.height);
+        command.life = local.life;
+        command.aiming = aiming && !!local.equippedWeaponId;
+        const rounds = local.magazineRounds - pendingShots.size;
+        const ready = !!local.health && !!local.equippedWeaponId && !local.reloadAt && pendingReload === undefined && rounds > 0;
+        command.reload = reload && ready && rounds < arenaWeapon.magazineSize;
+        shotCooldown = Math.max(0, shotCooldown - 1);
+        command.fire = (held || fire) && ready && !command.reload && !shotCooldown;
+        const sequence = input.send();
+        if (command.reload) pendingReload = sequence;
+        if (command.fire) {
+          pendingShots.add(sequence);
+          const aim = arenaAimFromMount({ x, y }, { x: command.aimX, y: command.aimY }, local.aim);
+          const angle = arenaFiringAngle(aim, aiming, sequence, local.life);
+          projectiles.predict(room.sessionId + ":" + sequence, sequence, arenaProjectilePath(layout, { x, y, aim }, angle), now);
+          shotCooldown = arenaWeapon.shotIntervalTicks;
+          if (fire) models.get(room.sessionId)?.soldier.swing(motion, now);
           if (audio?.state === "running") {
             const pulse = audio.createOscillator();
             const volume = audio.createGain();
@@ -479,103 +240,133 @@ export default function ArenaView({ room, factions, provinceId }: {
             pulse.stop(audio.currentTime + 0.055);
           }
         }
-
-        this.healthLabel.setText(`Health ${localPlayer.health}/${arenaMaxHealth}`);
-        this.healthBar.setScale(localPlayer.health / arenaMaxHealth, 1);
-        const hitFeedback = now < this.hitUntil ? "Hit" : "";
-        const secondsToRespawn = Math.ceil((localPlayer.respawnAt - room.clock.serverNow()) / 1000);
-        this.hud.setText(localPlayer.health > 0
-          ? hitFeedback
-          : secondsToRespawn > 0 ? `Respawn in ${secondsToRespawn}s` : "Respawning…");
-        this.markers.clear();
-        const placedNames: Phaser.GameObjects.Text[] = [];
-        for (const [sessionId, player] of players) {
-          const x = predict.value(player, "x");
-          const y = predict.value(player, "y");
-          this.renderName(sessionId, player.displayName, x, y, placedNames);
-          if (player.health === 0) {
-            this.sprites.hideSoldier(sessionId);
-            continue;
-          }
-          const aim = sessionId === room.sessionId ? localAim : predict.value(player, "aim");
-          this.markers.fillStyle(0x172627, 0.48).fillEllipse(x, y + 6, 23, 10);
-          this.sprites.renderSoldier(sessionId, { x, y }, aim, player.equippedWeaponId === arenaWeapon.id,
-            player.reloadAt > 0 || (sessionId === room.sessionId && this.pendingReload !== undefined),
-            player.life, player.shotsFired, now, sessionId === room.sessionId ? this.lastLocalFire : undefined);
-        }
-
-        const hoveredItemId = this.hoveredItem(pointer);
-        const dragging = hasWeapon && this.draggingWeaponLife !== undefined;
-        const reloading = hasWeapon && (rounds === 0 || localPlayer.reloadAt > 0 || this.pendingReload !== undefined);
-        const reloadProgress = localPlayer.reloadAt
-          ? Phaser.Math.Clamp(1 - (localPlayer.reloadAt - room.clock.serverNow()) / arenaWeapon.reloadMs, 0, 1) : 0;
-        this.reloadBar.setVisible(reloading).setScale(reloadProgress, 1);
-        this.slotLabel.setText(hasWeapon ? reloading ? "Reloading" : `${rounds} / ${arenaWeapon.magazineSize}` : "Empty")
-          .setY(weaponSlot.centerY + (hasWeapon ? 11 : 0));
-        this.slotWeapon.setVisible(hasWeapon).setPosition(
-          dragging ? pointerX : weaponSlot.centerX,
-          dragging ? pointerY : weaponSlot.centerY - 5,
-        );
-        this.game.canvas.style.cursor = dragging ? "grabbing"
-          : hasWeapon && weaponSlot.contains(pointerX, pointerY) ? "grab"
-            : !hasWeapon && hoveredItemId !== undefined ? "pointer" : "";
-        const items = new Set<string>();
-        for (const [id, item] of room.state.groundItems) {
-          const { x, y } = item;
-          items.add(id);
-          this.sprites.renderItem(id, item);
-          if (localPlayer.health > 0 && Math.hypot(x - localX, y - localY) <= arenaPickupRadius) {
-            this.markers.lineStyle(1, 0xe8eddf, id === hoveredItemId ? 1 : 0.35).strokeRect(x - 10, y - 5, 20, 10);
-          }
-        }
-
-        const bullets = new Set<string>();
-        for (const { id, x, y, aim } of this.projectiles.update(room.state.projectiles, now, input.lastProcessed)) {
-          bullets.add(id);
-          this.sprites.renderBullet(id, x, y, aim);
-        }
-        this.sprites.cleanUp(items, bullets);
-
-        this.renderImpacts(now);
+        fire = reload = false;
       }
-    }
-
-    const game = new Phaser.Game({
-      type: Phaser.CANVAS,
-      parent,
-      width: renderPixels,
-      height: renderPixels,
-      backgroundColor: "#163f49",
-      scale: { mode: Phaser.Scale.NONE },
-      audio: { noAudio: true },
-      scene: ArenaScene,
+      setOwner(currentFactions.current.find(f => f.id === room.state.ownerFactionId));
+      for (const [id, model] of models) {
+        if (players.has(id)) continue;
+        disposeMeshes(model.soldier.root);
+        model.label.remove();
+        models.delete(id);
+      }
+      const labels: { x: number; y: number; width: number }[] = [];
+      for (const [id, player] of players) {
+        let model = models.get(id);
+        if (!model || model.life !== player.life) {
+          if (model) {
+            disposeMeshes(model.soldier.root);
+            model.label.remove();
+            if (player !== local) {
+              predict.detach(player);
+              predict.attach(player, interpolation);
+            }
+          }
+          const soldier = new Soldier(player.color);
+          scene.add(soldier.root);
+          const label = document.createElement("span");
+          label.className = "soldier-name";
+          parent.append(label);
+          model = { soldier, label, life: player.life, shots: player.shotsFired };
+          models.set(id, model);
+        }
+        const { soldier, label } = model;
+        const px = predict.value(player, "x"), py = predict.value(player, "y");
+        const aim = player === local ? arenaAimFromMount({ x: px, y: py }, { x: target.x, y: target.z }, player.aim)
+          : predict.value(player, "aim");
+        if (player !== local && model.shots !== player.shotsFired) soldier.swing("jab", now);
+        model.shots = player.shotsFired;
+        soldier.weapon.visible = !!player.equippedWeaponId;
+        soldier.root.visible = !!player.health;
+        soldier.pose(px, py, aim, now);
+        const screen = new THREE.Vector3(px, 76, py).project(camera);
+        label.hidden = !player.health || Math.abs(screen.x) > 1 || Math.abs(screen.y) > 1;
+        if (label.hidden) continue;
+        const name = player === local && now < hitUntil ? "Hit" : player.displayName;
+        if (label.textContent !== name) label.textContent = name;
+        const width = label.offsetWidth;
+        const left = THREE.MathUtils.clamp((screen.x + 1) * parent.clientWidth / 2, width / 2, parent.clientWidth - width / 2);
+        let top = (1 - screen.y) * parent.clientHeight / 2;
+        while (labels.some(other => Math.abs(other.x - left) < (other.width + width) / 2 && Math.abs(other.y - top) < 17)) top -= 18;
+        labels.push({ x: left, y: top, width });
+        label.style.left = left + "px";
+        label.style.top = top + "px";
+      }
+      for (const [id, item] of room.state.groundItems) {
+        let mesh = items.get(id);
+        if (!mesh) {
+          mesh = sword();
+          scene.add(mesh);
+          items.set(id, mesh);
+        }
+        mesh.position.set(item.x - 10, 2, item.y);
+        mesh.scale.setScalar(hovered === id ? 1.25 : 1);
+      }
+      for (const [id, mesh] of items) {
+        if (room.state.groundItems.has(id)) continue;
+        disposeMeshes(mesh);
+        items.delete(id);
+      }
+      const active = new Set<string>();
+      for (const bullet of projectiles.update(room.state.projectiles, now, input.lastProcessed)) {
+        active.add(bullet.id);
+        let mesh = bullets.get(bullet.id);
+        if (!mesh) {
+          mesh = part(scene, new THREE.BoxGeometry(7, 2, 2), "#ffdc80", 0, 0, 0);
+          bullets.set(bullet.id, mesh);
+        }
+        mesh.position.set(bullet.x, 5, bullet.y);
+        mesh.rotation.y = -bullet.aim;
+      }
+      for (const [id, mesh] of bullets) {
+        if (active.has(id)) continue;
+        disposeMeshes(mesh);
+        bullets.delete(id);
+      }
+      for (const [mesh, start] of impacts) {
+        const age = (now - start) / 300;
+        mesh.scale.setScalar(1 - age);
+        if (age < 1) continue;
+        disposeMeshes(mesh);
+        impacts.delete(mesh);
+      }
+      renderer.render(scene, camera);
     });
-    const resize = () => {
-      if (!game.isBooted) return;
-      const next = backingSize();
-      if (next === renderPixels) return;
-      renderPixels = next;
-      renderScale = next / viewportSize;
-      game.scale.resize(next, next);
-    };
-    const observer = new ResizeObserver(resize);
-    observer.observe(parent);
-    window.addEventListener("resize", resize);
     return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", resize);
+      renderer.setAnimationLoop(null);
+      events.abort();
+      room.onStateChange.remove(updateHud);
+      stopShots();
+      for (const { label } of models.values()) label.remove();
       predict.dispose();
-      game.destroy(true);
+      field.dispose();
       void audio?.close().catch(() => {});
     };
   }, [room, provinceId]);
 
-  return (
-    <div
-      className="arena-canvas"
-      ref={host}
-      role="img"
-      aria-label="Arena with a central capture point, player markers, and display names"
-    />
-  );
+  return <>
+    <div className="arena-canvas" ref={host} aria-label="3D battlefield" />
+    {failed && <p className="battle-error" role="alert">The battlefield needs WebGL 2. Check browser graphics acceleration.</p>}
+    <div className="battle-health">
+      <strong>Health {hud.health}/{arenaMaxHealth}</strong>
+      <progress value={hud.health} max={arenaMaxHealth} />
+      {!hud.health && <span>Respawn in {Math.max(0, hud.seconds)}s</span>}
+    </div>
+    <div className="battle-capture">
+      {owner ? "Owned by " + owner.name : "Unclaimed territory"}
+      {hud.captureContested ? <strong>Center contested</strong> : hud.captureFactionId && <>
+        <strong>{capturing?.name ?? "A faction"} is capturing</strong>
+        <progress max={arenaCaptureTicks} value={hud.captureTicks} />
+      </>}
+    </div>
+    <button type="button" className="battle-slot" disabled={!hud.equipped} onPointerDown={event => {
+      if (event.button !== 0) return;
+      event.currentTarget.setPointerCapture(event.pointerId);
+      event.currentTarget.dataset.life = String(room.state.players.get(room.sessionId)?.life);
+    }} onPointerUp={event => {
+      const slot = event.currentTarget;
+      if (event.button === 0 && document.elementFromPoint(event.clientX, event.clientY) !== slot) {
+        room.send("dropWeapon", Number(slot.dataset.life));
+      }
+    }}>{hud.equipped ? hud.ammo === "Reloading" ? hud.ammo : hud.ammo + " / " + arenaWeapon.magazineSize : "Empty"}</button>
+  </>;
 }

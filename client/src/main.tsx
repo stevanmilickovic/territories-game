@@ -283,22 +283,21 @@ function App() {
   if (arena) {
     return (
       <main className="world-screen">
-        <section className="world" aria-label="Battle">
-          <div className="world-map-stage">
-            <Suspense fallback={<p role="status">Loading arena…</p>}>
-              <ArenaView room={arena.room} factions={factions} provinceId={arena.province.id} />
-            </Suspense>
-          </div>
-          <div className="world-side world-side-left">
-            <header className="world-identity">
-              <h1>{arena.province.name}</h1>
-              <p role="status">You joined {arena.sideName}.</p>
-            </header>
-            <button type="button" onClick={() => setArena(null)}>Return to world map</button>
-            <p className="arena-controls">Move with WASD. Hold right click to aim and left click to fire. Press R to reload. Drag your weapon out to drop it. Press Space or click to pick up a nearby weapon.</p>
-          </div>
-          <div className="world-side world-side-right">
+        <section className="battle" aria-label="Battle">
+          <Suspense fallback={<p role="status">Loading battlefield…</p>}>
+            <ArenaView room={arena.room} factions={factions} provinceId={arena.province.id} />
+          </Suspense>
+          <div className="battle-map">
             <ArenaMinimap key={arena.room.sessionId} room={arena.room} provinceId={arena.province.id} />
+            <strong>{arena.province.name}</strong>
+            <span>{arena.sideName}</span>
+          </div>
+          <div className="battle-menu">
+            <details>
+              <summary>Controls</summary>
+              <p>Move with WASD. Right click to aim. Left click fires and previews a sword motion. Press R to reload. Drag the slot out to drop your weapon. Press Space or click to pick it up.</p>
+            </details>
+            <button type="button" onClick={() => setArena(null)}>Return to world map</button>
           </div>
         </section>
       </main>

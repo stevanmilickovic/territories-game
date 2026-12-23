@@ -23,7 +23,7 @@ Territories Game is a planned browser multiplayer game where players form factio
 | --- | --- |
 | Language and workspace | TypeScript, npm workspaces |
 | Browser interface and world map | React, Vite |
-| Battle rendering and input | Phaser |
+| Battle rendering and input | Three.js |
 | HTTP API | Node.js (active LTS), Express |
 | Real-time multiplayer | Colyseus over WebSockets |
 | Persistence and migrations | PostgreSQL, Prisma |
@@ -36,7 +36,7 @@ Territories Game is a planned browser multiplayer game where players form factio
 
 The planned monorepo has three workspaces.
 
-- **`client/`** contains the React world map, faction tools, and history book, plus the Phaser battle client.
+- **`client/`** contains the React world map, faction tools, and history book, plus the Three.js battle client.
 - **`server/`** hosts a Colyseus world room and one arena room per active territory in one Node.js service. The server runs the authoritative arena simulation and serves Express routes as HTTP endpoints are needed.
 - **`shared/`** contains TypeScript types and protocol contracts used by both sides.
 
@@ -46,7 +46,7 @@ The initial deployment targets a single VPS with Docker Compose. Redis is reserv
 
 ## Visual direction
 
-Pixel art is the default for game art, including sprites, terrain, and faction flags. Other styles can be used where they fit the design.
+Faction flags use pixel art. The v0.4 battlefield uses simple low-poly 3D geometry and faction-colored soldiers.
 
 ## Development workflow
 
@@ -58,6 +58,6 @@ The [v0.1 plan](docs/versions/v0.1.md) covers the first playable local version. 
 
 ## Project status
 
-The [v0.4 plan](docs/versions/v0.4.md) covers the square-screen interface, pixel-art scale, ruins, grenades, and combat feedback.
+The [v0.4 plan](docs/versions/v0.4.md) covers the completed world-map rework and the transition to top-down 3D medieval battles on province-shaped battlefields.
 
 The local scaffold includes a React client and a Colyseus world room.
